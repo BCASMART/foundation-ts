@@ -3,7 +3,8 @@ import * as http from "http"; // NOSONAR: no 'node:' prefix for webpack 5
 import { Resp, Verb } from "./tsrequest";
 import { Nullable, TSDataLike, TSDictionary } from "./types";
 import { TSLeafNode, TSNode, TSParser, TSParserOptions } from "./tsparser" ;
-import { $isdataobject, $ok, $string, $value } from "./commons";
+import { $isdataobject, $string } from "./commons";
+import { $ok, $value } from "./core";
 import { $uint8ArrayFromDataLike } from "./data";
 import { TSError } from "./tserrors";
 import { TSURL } from "./tsurl";

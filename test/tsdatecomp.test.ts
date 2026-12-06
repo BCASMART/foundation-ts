@@ -1,9 +1,11 @@
-import { TSDate, TSDay, TSHour, TSMinute } from "../src/tsdate";
-import { TSDateComp, $components, $components2string, $components2StringWithOffset, $components2stringformat, $components2timestamp, $componentshavetime, $datetimeDescription, $duration, $duration2String, $durationcomponents, $durationDescription, $durationNumber2StringFormat, $parsedate, $parsedatetime, $parsetime, $timecomponents, $timezoneOffsetWithComponents, TSDateForm, TSDurationComp } from "../src/tsdatecomp";
+import { TSMaxTimeStamp, TSMaxYear, TSMinTimeStamp, TSMinYear, __pad2, __pad3, __pad4, __pad6 } from "../src/datecore"
+import { TSDate, TSDay, TSHour, TSMinute} from "../src/tsdate";
+import { TSDateComp, TSDateCompLike, $components, $components2date, $components2string, $components2StringWithOffset, $components2stringformat, $components2timestamp, $componentsarevalid, $componentshavetime, $datetimeDescription, $duration, $duration2String, $durationcomponents, $durationDescription, $durationNumber2StringFormat, $parsedate, $parsedatetime, $parsetime, $timecomponents, $timezoneOffsetWithComponents, TSDateForm, TSDurationComp } from "../src/tsdatecomp";
 import { uint } from "../src/types";
 import { TSTest } from '../src/tstester';
 import { $timeBetweenDates } from "../src/date";
 import { TSColor } from "../src/tscolor";
+import { TSError } from "../src/tserrors";
 
 export const dateCompGroups = [
     TSTest.group("Testing duration functions", async (group) => {
@@ -15,8 +17,8 @@ export const dateCompGroups = [
             const D = new TSDate(1945, 5, 8, 23, 1, 0) ; // armistice signature
             const comp = D.toComponents() ;
             const time = D.timestamp ;
-            const past = TSDate.past().toComponents() ;
-            const future = TSDate.future().toComponents() ;
+            const past = TSDate.pastDate.toComponents() ;
+            const future = TSDate.futureDate.toComponents() ;
             t.expect0($components(D)).is(comp) ;
             t.expect1($components(D.toDate())).is(comp) ;
             t.expect2(D.toDate().toComponents()).is(comp) ;
@@ -41,6 +43,10 @@ export const dateCompGroups = [
             _rt(6, undefined, true) ;
             _rt(7, null, true)
             _rt(8, Number.NaN) ;
+            // an invalid Date throws a TSError (it gave NaN fields before 1.8.14), like in $timecomponents()
+            const ib = (e:any) => e instanceof TSError && e.message === '$components(): invalid Date argument' ;
+            t.expectA(() => $components(new Date(Number.NaN))).toThrow(ib) ;
+            t.expectB(() => new Date(Number.NaN).toComponents()).toThrow(ib) ;
         }) ;
 
         group.unary('$durationcomponents() function', async (t) => {
@@ -190,7 +196,13 @@ export const dateCompGroups = [
         }) ;
         group.unary('$timezoneOffsetWithComponents() function', async t => {
             const TZD = new TSDate(2024, 7, 8, 23, 1, 35) ;
-            t.expect0($timezoneOffsetWithComponents('Europe/Paris', TZD.toComponents())).is(120) ;
+            // without Intl (eg. QuickJS), the time zones cannot be honoured: null instead of a wrong 0
+            t.expect0($timezoneOffsetWithComponents('Europe/Paris', TZD.toComponents())).is(typeof Intl !== 'undefined' ? 120 : null) ;
+            t.expect1($timezoneOffsetWithComponents('UTC', TZD.toComponents())).is(0) ;           // everywhere
+            t.expect2($timezoneOffsetWithComponents('Not/AZone', TZD.toComponents())).null() ;    // unknown time zone, it was 0
+            // the years 1 to 99 are not taken as 1901 to 1999 (they have the 1850 local mean time offset)
+            const Y = (y:number) => $timezoneOffsetWithComponents('America/New_York', { year:y, month:6, day:1, hour:12, minute:0, second:0 } as TSDateComp) ;
+            t.expect3([Y(1), Y(50), Y(99)]).is([Y(1850), Y(1850), Y(1850)]) ;
         }) ;
     }),
 
@@ -205,6 +217,8 @@ export const dateCompGroups = [
             t.expect3(now.hour >= 0 && now.hour <= 23).true() ;
             t.expect4($componentshavetime($components(d))).true() ;
             t.expect5($componentshavetime($components(new TSDate(2020, 1, 1)))).false() ;
+            t.expect6(() => $timecomponents(new Date(Number.NaN))).throws(/^\$timecomponents\(\): invalid Date argument$/) ;
+            t.expect7(() => $timecomponents('12:00' as any)).throws((e:any) => e instanceof TSError) ;
         }) ;
 
         group.unary('$parsetime() — colon / dot forms', async (t) => {
@@ -349,9 +363,9 @@ export const dateCompGroups = [
             t.expect3(F("%E", "en")).is("8th") ;
             t.expect4(F("%f")).is("2") ;                     // Tuesday, 0 = Sunday
             t.expect5(F("%F", "fr")).is("1") ;               // Tuesday, 0 = Monday in France
-            t.expect6(F("%J")).is("11") ;                    // 24h -> padded 12h
+            t.expect6(F("%I")).is("11") ;                    // 24h -> padded 12h (%I and %J used to be swapped)
             t.expect7(F("%K")).is("11") ;
-            t.expect8(F("%I")).is("23") ;
+            t.expect8(F("%J")).is("23") ;
             t.expect9(F("%N")).is("1") ;
             t.expectA(F("%T")).is("35") ;
             t.expectB(F("%P")).is("PM") ;
@@ -362,15 +376,19 @@ export const dateCompGroups = [
             t.expectG(F("%x", "fr")).is("08/05/45") ;
             t.expectH(F("%X", "fr")).is("08/05/1945") ;
             t.expectI(F("%t", "fr")).is("23:01:35") ;
-            const morning = $components2stringformat($components(new TSDate(2001, 1, 3, 9, 5, 7)), "%J %K %P") ;
-            t.expectJ(morning).is("09 9 AM") ;               // morning branch of %J / %K / %P
+            const morning = $components2stringformat($components(new TSDate(2001, 1, 3, 9, 5, 7)), "%I %J %K %P") ;
+            t.expectJ(morning).is("09 9 9 AM") ;             // morning branch of %I / %J / %K / %P
+            // 12 hour clock: 0 is 12 AM, 12 is 12 PM (midday used to be AM and 0 to give 0)
+            const h12 = [0, 11, 12, 13, 23].map(h => $components2stringformat($components(new TSDate(2001, 1, 3, h, 0, 0)), "%I %J %K %P")) ;
+            t.expectK(h12).is(["12 0 12 AM", "11 11 11 AM", "12 12 12 PM", "01 13 1 PM", "11 23 11 PM"]) ;
         }) ;
 
         group.unary('predefined formats & invalid components', async (t) => {
             t.expect0(F("date-time", "fr")).is("08/05/1945 23:01:35") ;
             t.expect1(F("short-time", "fr")).is("23:01") ;
             t.expect2(F("time", "fr")).is("23:01:35") ;
-            t.expect3($components2stringformat({ year:0, month:99, day:1, hour:0, minute:0, second:0 } as any, "%Y")).null() ;
+            // invalid components used to give null: they now throw a TSError, like the other $components2...() functions
+            t.expect3(() => $components2stringformat({ year:0, month:99, day:1, hour:0, minute:0, second:0 } as any, "%Y")).throws(/^\$components2stringformat\(\): wrong TSDateComp argument$/) ;
         }) ;
     }),
 
@@ -390,7 +408,7 @@ export const dateCompGroups = [
         group.unary('$durationNumber2StringFormat() & $duration2String() with format', async (t) => {
             t.expect0($durationNumber2StringFormat(93784)).is("1-02:03:04") ;
             t.expect1($durationNumber2StringFormat(null)).is("00:00") ;
-            t.expect2(() => $durationNumber2StringFormat(-5)).throws(/positive or 0/) ;
+            t.expect2(() => $durationNumber2StringFormat(-5)).throws(/positive finite number or 0/) ;
             t.expect3($durationNumber2StringFormat(93784, "%(%d days %)%H:%M:%S")).is("1 days 02:03:04") ;
             t.expect4($durationNumber2StringFormat(3600, "%(%d days %)%H:%M:%S")).is("01:00:00") ;
             t.expect5($duration2String({ days:0, hours:1, minutes:2, seconds:3 } as any, "%H h %M m")).is("01 h 02 m") ;
@@ -447,6 +465,7 @@ export const dateCompGroups = [
             t.expect0($datetimeDescription(D.toComponents(), 'date-time', 'fr')).is('08/05/1945 23:01:35') ;
             t.expect1($datetimeDescription(D.timestamp, 'date', 'fr')).is('08/05/1945') ;
             t.expect2($datetimeDescription(D.timestamp, 'date-time', 'fr', TSHour)).is('09/05/1945 00:01:35') ;
+            t.expect3(() => $datetimeDescription('2020' as any, 'date')).throws(/^\$datetimeDescription\(\): invalid date argument$/) ;
         }) ;
 
         group.unary('$components2StringWithOffset() bad options', async t => {
@@ -455,6 +474,21 @@ export const dateCompGroups = [
             t.expect1(() => $components2StringWithOffset(C, { minutesOffset:10 as any })).toThrow(/time zone offset must be multiple of 15/) ;
             t.expect2(() => $components2StringWithOffset(C, { milliseconds:1000 as uint })).toThrow(/milliseconds offset should be in 0...999 range/) ;
             t.expect3($components2StringWithOffset(C, { minutesOffset:-90 as any, milliseconds:999 as uint })).is('1945-05-08T23:01:35.999-01:30') ;
+            // the offset is limited to ±18 hours (10 days used to give +240:00)
+            t.expect4([1080, -1080].map(m => $components2StringWithOffset(C, { minutesOffset:m as any }))).is(['1945-05-08T23:01:35+18:00', '1945-05-08T23:01:35-18:00']) ;
+            t.expect5(() => $components2StringWithOffset(C, { minutesOffset:1095 as any })).toThrow(/^\$components2StringWithOffset\(\): output time zone offset must be in the -1080...1080 minutes range/) ;
+            t.expect6(() => $components2StringWithOffset(C, { minutesOffset:-14400 as any })).toThrow(/^\$components2StringWithOffset\(\): output time zone offset must be in/) ;
+            // the caller's options are never modified (form and minutesOffset used to be written in them)
+            const opts = { forceZ:true } ;
+            t.expectA($components2StringWithOffset(C, opts)).is('1945-05-08T23:01:35Z') ;
+            t.expectB(opts).is({ forceZ:true }) ;
+            const fopts = Object.freeze({ milliseconds:5 as uint }) ;
+            t.expectC($components2StringWithOffset(C, fopts)).is('1945-05-08T23:01:35.005+00:00') ;
+            // a non object (from JavaScript) means no options (it raised a raw TypeError)
+            t.expectD($components2StringWithOffset(C, 1.5 as any)).is('1945-05-08T23:01:35+00:00') ;
+            // a null or non ISO 8601 form is ISO8601 (with a +HH:MM offset)
+            t.expectE([null, TSDateForm.Standard, TSDateForm.English, TSDateForm.Computer, 99].map(f => $components2StringWithOffset(C, { form:f as any, minutesOffset:60 as any }))).is(Array(5).fill('1945-05-08T23:01:35+01:00')) ;
+            t.expectF([TSDateForm.ISO8601, TSDateForm.ISO8601L].map(f => $components2StringWithOffset(C, { form:f as any, minutesOffset:60 as any }))).is(['1945-05-08T23:01:35+01:00', '001945-05-08T23:01:35+01:00']) ;
         }) ;
     }),
     TSTest.group("tsdatecomp — parsing failures", async (group) => {
@@ -491,6 +525,59 @@ export const dateCompGroups = [
             const C = $parsedate('01/02/2024')! ;
             t.expect0($components2stringformat(C, '%Z-%d')).is('%Z-01') ;
             t.expect1($components2stringformat(C, '%d%')).is('01%') ;                   // a final lonely '%'
+        }) ;
+    }),
+
+    TSTest.group("tsdatecomp — $components2...() functions refuse invalid components (1.8.14)", async (group) => {
+        const V = { year:2024, month:2, day:29, hour:23, minute:59, second:59 } as TSDateComp ;
+        const invalids:[string, any][] = [
+            ['null', null], ['month 13', { ...V, month:13 }], ['day 42', { ...V, day:42 }], ['hour 24', { ...V, hour:24 }],
+            ['minute 60', { ...V, minute:60 }], ['Feb 29 of 2023', { ...V, year:2023 }], ['non integer day', { ...V, day:5.5 }],
+            ['NaN year', { ...V, year:Number.NaN }],
+            ...[0, -5, TSMaxYear + 1, 2023345].map(y => [`year ${y}`, { ...V, day:28, year:y }] as [string, any]),
+        ] ;
+        const isTSError = (e:any) => e instanceof TSError ;
+
+        group.unary('each $components2...() function throws a TSError naming it', async (t) => {
+            for (const [name, c] of invalids) {
+                t.expect($componentsarevalid(c), `valid(${name})`).false() ;
+                t.expect(() => $components2string(c), `string(${name})`).throws(isTSError) ;
+                t.expect(() => $components2StringWithOffset(c), `with offset(${name})`).throws(isTSError) ;
+                t.expect(() => $components2stringformat(c, '%Y'), `format(${name})`).throws(isTSError) ;
+                t.expect(() => $components2date(c), `date(${name})`).throws(isTSError) ;
+                t.expect(() => $components2timestamp(c), `timestamp(${name})`).throws(isTSError) ; // a year out of the bounds too (1.8.14)
+            }
+            const W = { ...V, day:42 } as TSDateComp ;
+            t.expect0(() => $components2string(W)).throws(/^\$components2string\(\): wrong TSDateComp argument$/) ;
+            t.expect1(() => $components2StringWithOffset(W)).throws(/^\$components2StringWithOffset\(\): wrong TSDateComp argument$/) ;
+            t.expect2(() => $components2stringformat(W)).throws(/^\$components2stringformat\(\): wrong TSDateComp argument$/) ;
+            t.expect3(() => $components2date(W)).throws(/^\$components2date\(\): wrong TSDateComp argument$/) ;
+            // the year bounds are the years of TSDate.pastDate and TSDate.futureDate
+            t.expect4([$components(TSMinTimeStamp).year, $components(TSMaxTimeStamp).year]).is([TSMinYear, TSMaxYear]) ;
+            t.expect5([TSMinYear, TSMaxYear].map(y => $componentsarevalid({ ...V, day:28, year:y } as TSDateComp))).is([true, true]) ;
+        }) ;
+
+        group.unary('a missing (null or undefined) hour, minute or second is 0', async (t) => {
+            const C:TSDateCompLike = { year:2024 as uint, month:2 as uint, day:29 as uint, minute:null } ;
+            t.expect0($componentsarevalid(C)).true() ;
+            t.expect1($componentshavetime(C)).false() ;
+            t.expect2($components2timestamp(C)).is(new TSDate(2024, 2, 29).timestamp) ;
+            t.expect3($components2string(C, TSDateForm.ISO8601)).is('2024-02-29T00:00:00') ;
+            t.expect4($components2StringWithOffset(C)).is('2024-02-29T00:00:00+00:00') ;
+            t.expect5($components2stringformat(C, '%d/%m/%Y %H:%M:%S')).is('29/02/2024 00:00:00') ;
+            t.expect6($components2date(C).getHours()).is(0) ;
+            t.expect7(TSDate.fromComponents(C)?.toIsoString()).is('2024-02-29T00:00:00') ;
+            t.expect8($datetimeDescription(C, 'date-time', 'fr')).is('29/02/2024 00:00:00') ;
+            t.expect9($componentshavetime({ ...C, second:5 })).true() ;
+        }) ;
+
+        group.unary('internal __pad2(), __pad3(), __pad4() and __pad6() functions', async (t) => {
+            const V = [0, 5, 9, 10, 99, 100, 999, 1000, 9999, 10000, 275760] ;
+            const P = (n:number) => V.map(v => String(v).padStart(n, '0')) ;
+            t.expect2(V.map(__pad2)).is(P(2)) ;
+            t.expect3(V.map(__pad3)).is(P(3)) ;
+            t.expect4(V.map(__pad4)).is(P(4)) ;
+            t.expect6(V.map(__pad6)).is(P(6)) ;
         }) ;
     }),
 ] ;

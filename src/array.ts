@@ -1,4 +1,5 @@
-import { $count, $defined, $isarray, $isfunction, $ismethod, $isnumber, $isstring, $ok, $string } from "./commons";
+import { $count, $defined, $isarray, $isfunction, $ismethod, $isnumber, $isstring, $ok, __isURL } from "./core";
+import { $string } from "./commons";
 import { $arrayequal, $arraycompare, $compare, $equal, $visualequal, $visualkey, $visualorder } from "./compare";
 import { $declareMethods } from "./object";
 import { TSFusionEnumeration } from "./tsfusionnode";
@@ -28,7 +29,7 @@ export type $mapOptions<T, R> = TSMapOptions<T,R> ;
 export function $map<T, R = T>(values: Nullable<Iterable<T>>, options?:Nullable<$mapCallback<T,R> | TSMapOptions<T,R>>): R[] {
     let opts:TSMapOptions<T,R> = {} ;
     if ($isfunction(options)) { opts = { callback: options as $mapCallback<T,R> } ; }
-    else if ($ok(options)) { opts = options as TSMapOptions<T,R> ; }
+    else if ($ok(options)) { opts = { ...(options as TSMapOptions<T,R>) } ; }
     if (!$ok(opts.callback)) { opts.callback = v => v as any as R ; }
     if (!$ok(opts.unicity)) { opts.unicity = TSUnicity.None ; }
 
@@ -103,10 +104,10 @@ export function $visualsort<T = any>(values: Nullable<Iterable<T>>): T[] {
     const all = Array.from(values!) ;
     // $visualcompare() compares two URLs with their href and an URL with something else with $string().
     // If these differ (an URL subclass), a key per value is impossible, so we sort as before
-    if (all.some((v:any) => v instanceof URL && $string(v) !== v.href)) { return all.sort($visualorder) ; }
+    if (all.some((v:any) => __isURL(v) && $string(v) !== v.href)) { return all.sort($visualorder) ; }
     const defined = all.filter(v => v !== undefined) ;
     const keys = defined.map((v:any) => {
-        const vk = v instanceof URL ? v.href : v ;
+        const vk = __isURL(v) ? v.href : v ;
         return $ok(v) ? $visualkey(vk) : undefined ;
     }) ;
     const indexes = defined.map((_, i) => i) ;
@@ -151,9 +152,9 @@ export interface TSAverageOptions {
 }
 /** @deprecated use TSAverageOptions */
 export type $averageOptions = TSAverageOptions ;
-export function $average<T = any>(values: Nullable<Iterable<T>>, opts: TSAverageOptions = {}): number | undefined {
+export function $average<T = any>(values: Nullable<Iterable<T>>, opts?: Nullable<TSAverageOptions>): number | undefined {
     let [count, definedCount, okCount, sum] = _countsAndSum<T>(values);
-
+    if (!$ok(opts)) { opts = {}; }
     if (opts.countsOnlyOKItems) { count = okCount; }
     else if (opts.countsOnlyDefinedItems) { count = definedCount; }
 

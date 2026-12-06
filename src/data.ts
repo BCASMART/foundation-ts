@@ -1,8 +1,10 @@
-import { $defined, $isfunction, $ismethod, $isstring, $length, $lse, $ok, $valueornull } from "./commons";
+import { $lse } from "./commons";
+import { $defined, $isfunction, $ismethod, $isstring, $length, $ok, $value, $valueornull } from "./core";
 import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
 import { TSData } from "./tsdata";
 import { TSError } from "./tserrors";
-import { Bytes, Nullable, TSDataLike, uint32, uint8, UINT8_MAX } from "./types";
+import { Bytes, Nullable, TSDataLike, uint32, uint8 } from "./types";
+import { __checkBytes, __checkedByte } from "./bytescheck";
 import { $declareMethods } from "./object";
 
 export interface DataInterval {
@@ -27,12 +29,13 @@ export function $decodeHexa(source:string):Buffer
 export function $bufferFromArrayBuffer(a: ArrayBuffer): Buffer 
 { return ArrayBuffer.isView(a) ? Buffer.from(a.buffer, a.byteOffset, a.byteLength) : Buffer.from(a); }
 
-export function $bufferFromBytes(source:Bytes, opts:DataConversionOptions = {}): Buffer
-{ return __bufferFromBytes('$bufferFromBytes()', source, opts) ; }
+export function $bufferFromBytes(source:Bytes, opts?:Nullable<DataConversionOptions>): Buffer
+{ return __bufferFromBytes('$bufferFromBytes()', source, $value(opts, {})) ; }
 
 /** @internal — $bufferFromBytes() for the library functions: a non byte element is reported under their name (fn) */
-export function __bufferFromBytes(fn:string, source:Bytes, opts:DataConversionOptions = {}): Buffer
+export function __bufferFromBytes(fn:string, source:Bytes, opts?:Nullable<DataConversionOptions>): Buffer
 {
+    if (!$ok(opts)) { opts = {}; }
     const [sourceLen, start, end, len] = $lse(source, opts.start, opts.end) ;
 
     if (source instanceof Uint8Array /* includes Buffer */) {
@@ -62,12 +65,13 @@ export { $bufferFromArrayBuffer as $uint8ArrayFromArrayBuffer }
 export function $uint8ArrayFromHexaString(source:Nullable<string>, foundationCode?:Nullable<boolean>): Nullable<Uint8Array>
 { return _foundationFromHex(source, _Uint8ArrayAlloc, !foundationCode ? Uint8Array.fromHex : undefined) ; }
 
-export function $uint8ArrayFromBytes(source:Bytes, opts:DataConversionOptions = {}): Uint8Array
-{ return __uint8ArrayFromBytes('$uint8ArrayFromBytes()', source, opts) ; }
+export function $uint8ArrayFromBytes(source:Bytes, opts?:Nullable<DataConversionOptions>): Uint8Array
+{ return __uint8ArrayFromBytes('$uint8ArrayFromBytes()', source, $value(opts, {})) ; }
 
 /** @internal — $uint8ArrayFromBytes() reporting a non byte element under the name fn */
-export function __uint8ArrayFromBytes(fn:string, source:Bytes, opts:DataConversionOptions = {}): Uint8Array
+export function __uint8ArrayFromBytes(fn:string, source:Bytes, opts?:Nullable<DataConversionOptions>): Uint8Array
 {
+    if (!$ok(opts)) { opts = {}; }
     const [sourceLen, start, end, len] = $lse(source, opts.start, opts.end) ;
     if (source instanceof Uint8Array /* includes Buffer */) {
         if (opts.forceCopy) { return new Uint8Array(source.subarray(start, end)) ; } // a genuine Uint8Array copy, even from a Buffer
@@ -89,16 +93,19 @@ export function __uint8ArrayFromDataLike(fn:string, source:TSDataLike, options?:
 // ===================== conversions to Bytes ==============================
 export { $bufferFromArrayBuffer as $bytesFromArrayBuffer }
 
-export function $bytesFromDataLike(source:TSDataLike, opts:DataConversionOptions = {}): Bytes
-{ return __bytesFromDataLike('$bytesFromDataLike()', source, opts) ; }
+export function $bytesFromDataLike(source:TSDataLike, opts?:Nullable<DataConversionOptions>): Bytes
+{ return __bytesFromDataLike('$bytesFromDataLike()', source, $value(opts, {})) ; }
 
 /** @internal — $bytesFromDataLike() reporting a non byte element under the name fn */
-export function __bytesFromDataLike(fn:string, source:TSDataLike, opts:DataConversionOptions = {}): Bytes
+export function __bytesFromDataLike(fn:string, source:TSDataLike, opts?:Nullable<DataConversionOptions>): Bytes
 {
+    if (!$ok(opts)) { opts = {}; }
     if (source instanceof TSData || source instanceof ArrayBuffer || opts.forceCopy) { return __bufferFromDataLike(fn, source, opts) ; }
-    // a plain array is returned as it is (whatever the start and end options): it is only checked
-    if (!(source instanceof Uint8Array)) { __checkBytes(fn, source, 0, source.length) ; }
-    return source ;
+    const [sourceLen, start, end] = $lse(source, opts.start, opts.end) ;
+    if (source instanceof Uint8Array) { return start > 0 || end < sourceLen ? source.subarray(start, end) : source ; }
+    // a plain array is checked, and returned as it is when the interval covers it
+    __checkBytes(fn, source, start, end) ;
+    return start > 0 || end < sourceLen ? source.slice(start, end) : source ;
 }
 
 /** @internal — the bytes of a TSDataLike, without copy and without checking a plain array:
@@ -110,12 +117,12 @@ export function __uncheckedBytesFromDataLike(source:TSDataLike): Bytes {
 
 // ===================== conversions to array of uint8[] ==============================
 
-export function $arrayFromBytes(source:Bytes, opts:DataConversionOptions = {}): uint8[]
-{ return _arrayFromBytes('$arrayFromBytes()', source, opts) ; }
+export function $arrayFromBytes(source:Bytes, opts?:Nullable<DataConversionOptions>): uint8[]
+{ return _arrayFromBytes('$arrayFromBytes()', source, $value(opts, {})) ; }
 
-export function $arrayFromDataLike(source:TSDataLike, options?:DataConversionOptions): uint8[]
+export function $arrayFromDataLike(source:TSDataLike, options?:Nullable<DataConversionOptions>): uint8[]
 {
-    const [src, opts] = _toBytesOpts(source, options) ;
+    const [src, opts] = _toBytesOpts(source, $value(options, {})) ;
     return _arrayFromBytes('$arrayFromDataLike()', src, opts) ;
 }
 
@@ -140,8 +147,8 @@ function _arrayFromBytes(fn:string, source:Bytes, opts:DataConversionOptions): u
 
 // ===================== conversions to ArrayBuffer ==============================
 // WARNING: opts.forceCopy is useless here since we always have a copy
-export function $arrayBufferFromBytes(source: Bytes, opts:DataConversionOptions = {}): ArrayBuffer
-{ return _arrayBufferFromBytes('$arrayBufferFromBytes()', source, opts) ; }
+export function $arrayBufferFromBytes(source: Bytes, opts?:Nullable<DataConversionOptions>): ArrayBuffer
+{ return _arrayBufferFromBytes('$arrayBufferFromBytes()', source, $value(opts, {})) ; }
 
 function _arrayBufferFromBytes(fn:string, source: Bytes, opts:DataConversionOptions): ArrayBuffer {
     const [, start, end, len] = $lse(source, opts.start, opts.end) ;
@@ -161,8 +168,9 @@ export function $arrayBufferFromHexaString(source: Nullable<string>): Nullable<A
     return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer ;
 }
 
-export function $arrayBufferFromDataLike(source:TSDataLike, opts:DataConversionOptions = {}): ArrayBuffer
+export function $arrayBufferFromDataLike(source:TSDataLike, opts?:Nullable<DataConversionOptions>): ArrayBuffer
 {
+    opts = $value(opts, {}) ;
     if (source instanceof ArrayBuffer) {
         const [sourceLen, start, end,] = $lse(source, opts.start, opts.end) ;
         return !opts.forceCopy && start === 0 && end === sourceLen ? source : source.slice(start, end) ;
@@ -230,6 +238,7 @@ export function $uint32ArrayFromUint8Array(source:Uint8Array, isLittleEndian?:Nu
         else {
             for (let i = 0 ; i < remainder ; i++) { ret[len] |= source[n+i] << (24-(i<<3)) ; }
         }
+        ret[len] >>>= 0 ; // the bitwise operations give an int32
     }    
     return ret as uint32[] ;
 }
@@ -428,7 +437,8 @@ const __dataAspectDefaultOptions: BufferAspectOptions = {
 };
 
 
-export function $dataAspect(source: Bytes | Uint16Array | Uint32Array, opts: BufferAspectOptions = __dataAspectDefaultOptions) {
+export function $dataAspect(source: Bytes | Uint16Array | Uint32Array, opts: BufferAspectOptions = {}) {
+    opts = { ...__dataAspectDefaultOptions, ...opts } ; // partial options used to lose the defaults
     const fn = $isfunction(opts.transformFn) ? opts.transformFn! : (n: number) => n.toString();
     const hasPrefix = !!opts.prefix?.length ;
     let s = _dataAspectHeader(source, opts) ;
@@ -519,35 +529,7 @@ $declareMethods(String, {
 }) ;
 
 // ===================== bytes checking ==============================
-// For TypeScript an uint8[] only holds bytes, but at run time a plain array can hold anything. Its elements
-// are checked when they are read as bytes: Buffer.from() or an Uint8Array silently truncated them (258 -> 2,
-// -1 -> 255, 2.7 -> 2, '1' -> 1). A typed array (Uint8Array, Buffer) only holds bytes and is never scanned.
-
-/** @internal — source[i] if it is a byte (an integer from 0 to 255), otherwise a TSError naming the function fn */
-export function __checkedByte(fn:string, source:ArrayLike<any>, i:number):uint8 {
-    const v = source[i] ;
-    // the same test as $isunsigned(v, UINT8_MAX), without its calls (it runs for each element):
-    // only an integer from 0 to 255 keeps its value through '& 0xFF' (NaN, 256, -1, 2.7 do not)
-    if (typeof v !== 'number' || (v & UINT8_MAX) !== v) { __throwNotAByte(fn, i, v) ; }
-    return v as uint8 ;
-}
-
-/** @internal — checks source[start, end[ when source is a plain array (nothing is done for a typed array) */
-export function __checkBytes(fn:string, source:Bytes, start:number, end:number):void {
-    if (source instanceof Uint8Array) { return ; }
-    for (let i = start ; i < end ; i++) { __checkedByte(fn, source, i) ; }
-}
-
-/** @internal */
-export function __throwNotAByte(fn:string, index:number, value:any):never {
-    TSError.throw(`${fn}: element #${index} (${_valueDescription(value)}) is not a byte (an integer from 0 to 255).`, { index:index, value:value }) ;
-}
-
-function _valueDescription(v:any):string {
-    if (typeof v === 'string') { return `'${v}'` ; } // '1' must not look like 1
-    try { return String(v) ; }
-    catch { return typeof v ; } // eg. an object without prototype
-}
+// (the byte checks themselves are in bytescheck.ts)
 
 // copies source[start, end[ (a plain array) at the start of target, checking each element.
 // An Uint8Array keeps a written value unchanged only if it is a byte (256 -> 0, '1' -> 1, NaN -> 0),
@@ -569,10 +551,11 @@ function _copyCheckedBytes<T extends Uint8Array>(fn:string, source:ArrayLike<any
 
 // ===================== private functions ==============================
 
-function _toBytesOpts(source:TSDataLike, opts:DataConversionOptions = {}): [Bytes, DataConversionOptions]
+function _toBytesOpts(source:TSDataLike, opts?:Nullable<DataConversionOptions>): [Bytes, DataConversionOptions]
 {
+    if (!$ok(opts)) { opts = {}; }
     if (source instanceof ArrayBuffer) {
-        return [$bufferFromArrayBuffer(source), {...opts, forceCopy: false }] ; // we alreay are forced to do a conversion here, don't do it twice
+        return [$bufferFromArrayBuffer(source), opts] ; // a view: forceCopy is honoured by the Bytes conversion
     }
     else if (source instanceof TSData) {
         return [source.mutableBuffer, opts] ; 

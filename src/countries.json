@@ -347,6 +347,11 @@
         "942"
       ],
       "trunkCode": "",
+      "dummies": [
+        "+141655501XX",
+        "+151455501XX",
+        "+160455501XX"
+      ],
       "regex": "^(?:(?:2(?:04|[23]6|[48]9|5[07]|63)|3(?:06|43|54|6[578]|82)|4(?:03|1[68]|[26]8|3[178]|50|74)|5(?:06|1[49]|48|79|8[147])|6(?:04|[18]3|39|47|72)|7(?:0[59]|42|53|78|8[02])|8(?:[06]7|19|25|7[39])|9(?:0[25]|42))[2-9]\\d{6})$",
       "note": "The NANP (North American Numbering Plan) does not encode line type in the number itself: area codes and NXX blocks are assigned to carriers, not to service types, and Local Number Portability (LNP) lets any number move between mobile, landline and VoIP providers over time. As a result, no regex can reliably tell mobile from landline for Canadian numbers. Determining the actual line type requires querying a third-party line-type-intelligence service (e.g. Twilio Lookup, Neustar, IPQS) that cross-references the LERG (original block assignment) with the NPAC (Number Portability Administration Center, which tracks actual porting) for the current status, or performing a live HLR lookup to confirm an active mobile subscription (this only confirms mobile, not landline). Note: access to Canadian NPAC porting data typically requires separate approval from the lookup provider (e.g. Twilio requires a dedicated request for Canadian NPAC access). Implementation detail: trunkCode is intentionally left empty here (rather than \"1\") because it would be identical to dialCode and thus redundant; as a consequence, generic normalization helpers that strip dialCode then trunkCode will NOT automatically strip a leading \"1\" from an 11-digit domestic-format number (e.g. \"12125550123\"). Callers wanting to accept that common domestic format should strip a leading \"1\" explicitly for this country before testing against the regex.",
       "minDigits": 7,
@@ -688,6 +693,12 @@
       "maxDigits": 10,
       "dialCode": "44",
       "trunkCode": "0",
+      "dummies": [
+        "+442079460XXX",
+        "+441614960XXX",
+        "+442896496XXX",
+        "+442920180XXX"
+      ],
       "mobileRegex": "^(?:7(?:457[0-57-9]|700[01]|911[028])\\d{5}|7(?:[1-3]\\d\\d|4(?:[0-46-9]\\d|5[0-689])|5(?:0[0-8]|[13-9]\\d|2[0-35-9])|7(?:0[1-9]|[1-7]\\d|8[02-9]|9[0-689])|8(?:[014-9]\\d|[23][0-8])|9(?:[024-9]\\d|1[02-9]|3[0-689]))\\d{6})$",
       "fixedLineRegex": "^(?:(?:1(?:1(?:3(?:[0-58]\\d\\d|73[0-5])|4(?:(?:[0-5]\\d|70)\\d|69[7-9])|(?:(?:5[0-26-9]|[78][0-49])\\d|6(?:[0-4]\\d|5[01]))\\d)|(?:2(?:(?:0[024-9]|2[3-9]|3[3-79]|4[1-689]|[58][02-9]|6[0-47-9]|7[013-9]|9\\d)\\d|1(?:[0-7]\\d|8[0-3]))|(?:3(?:0\\d|1[0-8]|[25][02-9]|3[02-579]|[468][0-46-9]|7[1-35-79]|9[2-578])|4(?:0[03-9]|[137]\\d|[28][02-57-9]|4[02-69]|5[0-8]|[69][0-79])|5(?:0[1-35-9]|[16]\\d|2[024-9]|3[015689]|4[02-9]|5[03-9]|7[0-35-9]|8[0-468]|9[0-57-9])|6(?:0[034689]|1\\d|2[0-35689]|[38][013-9]|4[1-467]|5[0-69]|6[13-9]|7[0-8]|9[0-24578])|7(?:0[0246-9]|2\\d|3[0236-8]|4[03-9]|5[0-46-9]|6[013-9]|7[0-35-9]|8[024-9]|9[02-9])|8(?:0[35-9]|2[1-57-9]|3[02-578]|4[0-578]|5[124-9]|6[2-69]|7\\d|8[02-9]|9[02569])|9(?:0[02-589]|[18]\\d|2[02-689]|3[1-57-9]|4[2-9]|5[0-579]|6[2-47-9]|7[0-24578]|9[2-57]))\\d)\\d)|2(?:0[013478]|3[0189]|4[017]|8[0-46-9]|9[0-2])\\d{3})\\d{4}|1(?:2(?:0(?:46[1-4]|87[2-9])|545[1-79]|76(?:2\\d|3[1-8]|6[1-6])|9(?:7(?:2[0-4]|3[2-5])|8(?:2[2-8]|7[0-47-9]|8[3-5])))|3(?:6(?:38[2-5]|47[23])|8(?:47[04-9]|64[0157-9]))|4(?:044[1-7]|20(?:2[23]|8\\d)|6(?:0(?:30|5[2-57]|6[1-8]|7[2-8])|140)|8(?:052|87[1-3]))|5(?:2(?:4(?:3[2-79]|6\\d)|76\\d)|6(?:26[06-9]|686))|6(?:06(?:4\\d|7[4-79])|295[5-7]|35[34]\\d|47(?:24|61)|59(?:5[08]|6[67]|74)|9(?:55[0-4]|77[23]))|7(?:26(?:6[13-9]|7[0-7])|(?:442|688)\\d|50(?:2[0-3]|[3-68]2|76))|8(?:27[56]\\d|37(?:5[2-5]|8[239])|843[2-58])|9(?:0(?:0(?:6[1-8]|85)|52\\d)|3583|4(?:66[1-8]|9(?:2[01]|81))|63(?:23|3[1-4])|9561))\\d{3})$",
       "minDigits": 7
@@ -717,6 +728,13 @@
       "maxDigits": 15,
       "dialCode": "49",
       "trunkCode": "0",
+      "dummies": [
+        "+493023125XXX",
+        "+496990009XXX",
+        "+494066969XXX",
+        "+492214710XXX",
+        "+498999998XXX"
+      ],
       "mobileRegex": "^(?:1(?:6[023]|7\\d)\\d{7,8}|15(?:[0-25-9]\\d\\d|3(?:10|33))\\d{6})$",
       "fixedLineRegex": "^(?:32\\d{9,11}|49[1-6]\\d{10}|322\\d{6}|49[0-7]\\d{3,9}|(?:[34]0|[68]9)\\d{3,13}|(?:2(?:0[1-689]|[1-3569]\\d|4[0-8]|7[1-7]|8[0-7])|3(?:[3569]\\d|4[0-79]|7[1-7]|8[1-8])|4(?:1[02-9]|[2-48]\\d|5[0-6]|6[0-8]|7[0-79])|5(?:0[2-8]|[124-6]\\d|[38][0-8]|[79][0-7])|6(?:0[02-9]|[1-358]\\d|[47][0-8]|6[1-9])|7(?:0[2-8]|1[1-9]|[27][0-7]|3\\d|[4-6][0-8]|8[0-5]|9[013-7])|8(?:0[2-9]|1[0-79]|2\\d|3[0-46-9]|4[0-6]|5[013-9]|6[1-8]|7[0-8]|8[0-24-6])|9(?:0[6-9]|[1-4]\\d|[589][0-7]|6[0-8]|7[0-467]))\\d{3,12})$",
       "minDigits": 4
@@ -1624,6 +1642,12 @@
     "phonePlan": {
       "dialCode": "1",
       "trunkCode": "",
+      "dummies": [
+        "+120255501XX",
+        "+121255501XX",
+        "+131255501XX",
+        "+141555501XX"
+      ],
       "regex": "^(?:(?:472[2-47-9]|983[2-57-9])\\d{6}|(?:2(?:0[1-35-9]|1[02-9]|2[03-57-9]|3[1459]|4[08]|5[1-46]|6[0279]|7[02469]|8[13])|3(?:0[1-57-9]|1[02-9]|2[013-79]|3[0-24679]|4[167]|5[0-3]|6[01349]|8[056])|4(?:0[124-9]|1[02-579]|2[3-5]|3[0245]|4[023578]|58|6[349]|7[0589]|8[04])|5(?:0[1-57-9]|1[0235-8]|20|3[0149]|4[01]|5[179]|6[1-47]|7[0-5]|8[0256])|6(?:0[1-35-9]|1[024-9]|2[03689]|3[016]|4[0156]|5[01679]|6[0-279]|78|8[0-269])|7(?:0[1-46-8]|1[2-9]|2[04-8]|3[0-2478]|4[0378]|5[47]|6[02359]|7[0-59]|8[156])|8(?:0[1-68]|1[02-8]|2[0168]|3[0-2589]|4[03578]|5[046-9]|6[02-5]|7[028])|9(?:0[1346-9]|1[02-9]|2[0589]|3[0146-8]|4[01357-9]|5[12469]|7[0-3589]|8[04-69]))[2-9]\\d{6})$",
       "note": "The NANP (North American Numbering Plan) does not encode line type in the number itself: area codes and NXX blocks are assigned to carriers, not to service types, and Local Number Portability (LNP) lets any number move between mobile, landline and VoIP providers over time. As a result, no regex can reliably tell mobile from landline for US numbers. Determining the actual line type requires querying a third-party line-type-intelligence service (e.g. Twilio Lookup, Neustar, IPQS) that cross-references the LERG (original block assignment) with the NPAC (Number Portability Administration Center, which tracks actual porting) for the current status, or performing a live HLR lookup to confirm an active mobile subscription (this only confirms mobile, not landline). Implementation detail: trunkCode is intentionally left empty here (rather than \"1\") because it would be identical to dialCode and thus redundant; as a consequence, generic normalization helpers that strip dialCode then trunkCode will NOT automatically strip a leading \"1\" from an 11-digit domestic-format number (e.g. \"12125550123\"). Callers wanting to accept that common domestic format should strip a leading \"1\" explicitly for this country before testing against the regex.",
       "minDigits": 10,

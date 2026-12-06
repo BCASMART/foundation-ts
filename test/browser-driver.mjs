@@ -121,7 +121,7 @@ const streamer = (async () => {
     while (streaming) {
         await new Promise(res => setTimeout(res, 1000)) ;
         if (!streaming) { break ; }
-        if (await printConsole(1000)) { lastAnswer = Date.now() ; continue ; }
+        if (await printConsole(1000)) { lastAnswer = Date.now() ; continue ; } // NOSONAR: a sequential polling loop, a page call must not overlap the previous one
         const silence = Math.round((Date.now() - lastAnswer) / 1000) ;
         if (silence >= 5 && silence - lastWarning >= 10) {
             lastWarning = silence ;

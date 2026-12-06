@@ -1,4 +1,8 @@
-import { Interval, TSRange } from '../src/tsrange'
+import { Interval, TSBadRange, TSRange } from '../src/tsrange'
+import { $ok } from '../src/commons';
+import { TSDate } from '../src/tsdate';
+import { TSError } from '../src/tserrors';
+import { TSInterval } from '../src/tsinterval';
 import { TSRangeSet } from '../src/tsrangeset';
 import { TSTest } from '../src/tstester';
 import { Ascending, Descending, Same } from '../src/types';
@@ -83,14 +87,14 @@ TSTest.group("TSRangeSet constructor variants & errors", async (group) => {
     group.unary("invalid parameters throw", async (t) => {
         t.expect0(() => new TSRangeSet("nope" as any)).throws() ;
         t.expect1(() => new TSRangeSet(true as any)).throws() ;
-        t.expect2(() => new TSRangeSet([1, 2, 3] as any)).throws() ;      // 3 numbers -> not ranges
+        t.expect2(() => new TSRangeSet([1, 2.5, 3])).throws() ;           // a non integer index
         t.expect3(() => new TSRangeSet([Number.NaN, 3] as any)).throws() ;        // bad range as array
         t.expect4(() => new TSRangeSet([[1, 0]] as any)).throws() ;        // empty range
         t.expect5(() => new TSRangeSet([BAD_IV] as any)).throws() ;
         t.expect6(() => new TSRangeSet(["x"] as any)).throws() ;
         t.expect7(() => new TSRangeSet([1, -1] as any)).throws('TSRangeSet.constructor(): invalid range as array parameter') ;   // negative length
         t.expect8(() => new TSRangeSet([1.5, 2] as any)).throws('TSRangeSet.constructor(): invalid range as array parameter') ;
-        t.expect9(() => new TSRangeSet([Number.NaN, 3] as any)).throws('TSRangeSet.constructor(): invalid array parameter') ;     // not 2 numbers
+        t.expect9(() => new TSRangeSet([Number.NaN, 3] as any)).throws('TSRangeSet.constructor(): invalid index parameter') ;     // not 2 numbers: NaN as an index
     }) ;
 
     group.unary("length / range / location / maxRange / clone", async (t) => {
@@ -148,23 +152,23 @@ TSTest.group("TSRangeSet contains / intersects — all shapes", async (group) =>
         t.expect8(RS.intersects(new TSRangeSet())).false() ;
         t.expect9(RS.intersects(BAD_IV)).false() ;
         t.expectA(RS.contains(new TSRange(0, 10).intersectionRange(new TSRange(20, 5)))).false() ;  // a bad range
-        // a number is a location, like for TSRange.contains()
-        t.expectB(RS.contains(1.5)).true() ;                         // used to throw
-        t.expectC(RS.contains(7.5)).true() ;
+        // a number is an index: a non-integer number is an invalid operand (unlike TSRange.contains())
+        t.expectB(RS.contains(1.5)).false() ;
+        t.expectC(RS.contains(7.5)).false() ;
         t.expectD(RS.contains(8.5)).false() ;
-        t.expectE(RS.intersects(24.5)).true() ;
+        t.expectE(RS.intersects(24.5)).false() ;
         t.expectF(new TSRange(1, 7).contains(1.5)).true() ;
-        // wrong types still throw
-        t.expectG(() => RS.contains('x' as any)).throws(/invalid parameter/) ;
-        t.expectH(() => RS.contains([1, 2, 3] as any)).throws(/invalid range array parameter/) ;
-        t.expectI(() => RS.intersects({} as any)).throws(/invalid parameter/) ;
+        // the predicates return false for an invalid operand (they used to throw)
+        t.expectG(RS.contains('x' as any)).false() ;
+        t.expectH(RS.contains([1, 2, 3] as any)).false() ;
+        t.expectI(RS.intersects({} as any)).false() ;
     }) ;
 
     group.unary("containsLocation()", async (t) => {
         t.expect0(RS.containsLocation(1)).true() ;
         t.expect1(RS.containsLocation(7)).true() ;
         t.expect2(RS.containsLocation(8)).false() ;                  // half-open: [1,8[
-        t.expect3(RS.containsLocation(24.9)).true() ;
+        t.expect3(RS.containsLocation(24.9)).false() ;               // an index is an integer
         t.expect4(RS.containsLocation(25)).false() ;
         t.expect5(RS.containsLocation(Number.NaN)).false() ;
         t.expect6(RS.containsLocation('3' as any)).false() ;
@@ -292,9 +296,11 @@ TSTest.group("TSRangeSet union / substraction / intersection / complement", asyn
         t.expect4(rs.intersects(rs.complement())).false() ;
         t.expect5(() => new TSRangeSet().complement()).throws() ;               // empty, no param
         t.expect6(new TSRangeSet().complement([1, 5])).is(new TSRangeSet([1, 5])) ;
-        t.expect7(() => rs.complement([1, 0])).throws() ;
-        t.expect8(() => rs.complement(new TSRange(0, 0))).throws() ;
-        t.expect9(() => rs.complement(BAD_IV)).throws() ;
+        // an empty or invalid reference holds no index (they used to throw)
+        t.expect7(rs.complement([1, 0]).count).is(0) ;
+        t.expect8(rs.complement(new TSRange(0, 0)).count).is(0) ;
+        t.expect9(rs.complement(BAD_IV).count).is(0) ;
+        t.expectA(() => rs.complement('x' as any)).throws('TSRangeSet.complement(): invalid parameter') ;
     }) ;
 }),
 
@@ -455,6 +461,194 @@ TSTest.group("TSRangeSet linear union(), substraction(), contains() and construc
         t.expectF([...s.substraction(31)].map(r => [r.location, r.length])).is([[0, 7], [10, 5], [30, 1], [32, 8]]) ;
         t.expectG(s.union(R(3, 0)).isEqual(s)).true() ;
         t.expectH(() => new TSRangeSet([R(0, 5), R(3, 0)])).toThrow() ;
+    }) ;
+}),
+
+TSTest.group("TSRangeSet operands: every method × every operand kind", async (group) => {
+    const LR = (s:TSRangeSet) => [...s].map(r => [r.location, r.length]) ;
+    const RS = new TSRangeSet([[1, 7], [10, 15]]) ;   // 1..7 , 10..24
+    const RSLR = [[1, 7], [10, 15]] ;
+    const isError = (msg:string) => (e:any) => e instanceof TSError && e.message === msg ;
+    const TI = new TSInterval(new TSDate(3), new TSDate(5)) ;   // its range is [3, 5[
+    // [label, operand]. P: an invalid parameter, A: an invalid range array
+    const OPERANDS:[string, any][] = [
+        ['int', 3], ['int in the gap', 8], ['int far', 40], ['non-integer', 5.5], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY],
+        ['empty range', new TSRange(3, 0)], ['bad range', TSBadRange()], ['empty set', new TSRangeSet()],
+        ['array', [3, 2]], ['empty array range', [8, 0]], ['3 numbers array', [1, 2, 3]], ['non-integer array', [1.5, 2]],
+        ['Interval object', IV(3, 2)], ['TSInterval', TI], ['range set', new TSRangeSet([[2, 2], [10, 1]])],
+        ['null', null], ['undefined', undefined], ['string', 'a'], ['object', {}], ['boolean', true],
+    ] ;
+    const INVALID_ARRAYS = ['3 numbers array', 'non-integer array'] ;
+    const INVALID = ['non-integer', 'NaN', 'Infinity', 'string', 'object', 'boolean', ...INVALID_ARRAYS] ;
+    const PREDICATES:Record<string, string[]> = {   // the operands for which the predicate is true
+        contains:       ['int', 'empty range', 'array', 'Interval object', 'TSInterval', 'range set'],
+        intersects:     ['int', 'array', 'Interval object', 'TSInterval', 'range set'],
+        containedIn:    [],
+        continuousWith: ['int', 'int in the gap', 'empty range', 'array', 'empty array range', 'Interval object', 'TSInterval', 'range set'],
+    } ;
+    // expected results of the operations (a null or undefined operand gives a copy)
+    const OPERATIONS:Record<string, Record<string, number[][]>> = {
+        union: {
+            'int':RSLR, 'int in the gap':[[1, 8], [10, 15]], 'int far':[[1, 7], [10, 15], [40, 1]], 'empty range':RSLR, 'bad range':RSLR,
+            'empty set':RSLR, 'array':RSLR, 'empty array range':RSLR, 'Interval object':RSLR, 'TSInterval':RSLR, 'range set':RSLR,
+        },
+        intersection: {
+            'int':[[3, 1]], 'int in the gap':[], 'int far':[], 'empty range':[], 'bad range':[], 'empty set':[], 'array':[[3, 2]],
+            'empty array range':[], 'Interval object':[[3, 2]], 'TSInterval':[[3, 2]], 'range set':[[2, 2], [10, 1]],
+        },
+        subtraction: {
+            'int':[[1, 2], [4, 4], [10, 15]], 'int in the gap':RSLR, 'int far':RSLR, 'empty range':RSLR, 'bad range':RSLR, 'empty set':RSLR,
+            'array':[[1, 2], [5, 3], [10, 15]], 'empty array range':RSLR, 'Interval object':[[1, 2], [5, 3], [10, 15]],
+            'TSInterval':[[1, 2], [5, 3], [10, 15]], 'range set':[[1, 1], [4, 4], [11, 14]],
+        },
+        complement: {   // the indexes of the operand which are not in the set
+            'int':[], 'int in the gap':[[8, 1]], 'int far':[[40, 1]], 'empty range':[], 'bad range':[], 'empty set':[], 'array':[],
+            'empty array range':[], 'Interval object':[], 'TSInterval':[], 'range set':[],
+        },
+    } ;
+    const NULL_RESULTS:Record<string, number[][]> = { union:RSLR, intersection:RSLR, subtraction:RSLR, complement:[[8, 2]] } ;
+    const MUTATORS:Record<string, string> = { unionWith:'union', intersectWith:'intersection', subtractFrom:'subtraction' } ;
+    const ALIASES:Record<string, string> = { unionWidth:'union', intersectWidth:'intersection', substractFrom:'subtraction', substraction:'subtraction' } ;
+    const errorFor = (fn:string, label:string) => isError(`TSRangeSet.${fn}(): ${INVALID_ARRAYS.includes(label) ? 'invalid range array parameter' : 'invalid parameter'}`) ;
+
+    group.unary("predicates: true, false, and false for null, undefined or an invalid operand (never throw)", async (t) => {
+        for (const [fn, trues] of Object.entries(PREDICATES)) {
+            for (const [label, op] of OPERANDS) {
+                let res:any ;
+                try { res = (RS as any)[fn](op) ; } catch (e) { res = e ; }
+                t.expect(res, `${fn}(${label})`).is(trues.includes(label)) ;
+                // an empty set is never contained, never intersects and is contained in nothing
+                t.expect((new TSRangeSet() as any)[fn](op), `empty set ${fn}(${label})`).false() ;
+            }
+        }
+        for (const [label, op] of OPERANDS) {
+            t.expect(RS.containsLocation(op), `containsLocation(${label})`).is(label === 'int') ;
+            t.expect(RS.isEqual(op), `isEqual(${label})`).false() ;
+        }
+        t.expect0(RS.isEqual(RS.clone())).true() ;
+    }) ;
+
+    group.unary("operations and mutators: results, copy or no-op for null, TSError naming the called method", async (t) => {
+        const run = (fn:string, op:any, mutator:boolean):any => {
+            try {
+                if (!mutator) { return LR((RS as any)[fn](op)) ; }
+                const c = RS.clone() ; (c as any)[fn](op) ; return LR(c) ;
+            }
+            catch (e) { return e ; }
+        } ;
+        const all:[string, string, boolean][] = [
+            ...Object.keys(OPERATIONS).map(fn => [fn, fn, false] as [string, string, boolean]),
+            ...Object.entries(MUTATORS).map(([fn, ref]) => [fn, ref, true] as [string, string, boolean]),
+            ...Object.entries(ALIASES).map(([fn, ref]) => [fn, ref, fn !== 'substraction'] as [string, string, boolean]),
+        ] ;
+        for (const [fn, ref, mutator] of all) {
+            for (const [label, op] of OPERANDS) {
+                if (INVALID.includes(label)) {
+                    t.expect(() => ((mutator ? RS.clone() : RS) as any)[fn](op), `${fn}(${label})`).throws(errorFor(fn, label)) ;
+                }
+                else if (!$ok(op)) {
+                    t.expect(run(fn, op, mutator), `${fn}(${label})`).is(mutator ? RSLR : NULL_RESULTS[ref]) ;
+                }
+                else {
+                    t.expect(run(fn, op, mutator), `${fn}(${label})`).is(OPERATIONS[ref][label]) ;
+                }
+            }
+        }
+        t.expect0(LR(RS)).is(RSLR) ;   // the operations never change the set
+        t.expect1(() => new TSRangeSet().complement()).throws(isError('TSRangeSet.complement(): call with no parameter on an empty range set')) ;
+        t.expect2(() => new TSRangeSet().complement(null)).throws(isError('TSRangeSet.complement(): call with no parameter on an empty range set')) ;
+        t.expect3(() => RS.union(Number.MAX_SAFE_INTEGER)).throws(isError('TSRangeSet.union(): invalid parameter')) ;   // [n, n+1[ is too large
+    }) ;
+
+    group.unary("number operands are indexes, ie. [n, n+1[ ranges", async (t) => {
+        const S5 = new TSRangeSet(5) ;
+        t.expect0(S5.containedIn(5)).true() ;                       // only the set {5}
+        t.expect1(S5.containedIn(6)).false() ;
+        t.expect2(new TSRangeSet([5, 2]).containedIn(5)).false() ;
+        t.expect3(S5.containedIn([5, 1])).true() ;
+        t.expect4(S5.continuousWith(6)).true() ;                    // touches [5, 6[
+        t.expect5(S5.continuousWith(4)).true() ;
+        t.expect6(S5.continuousWith(7)).false() ;
+        t.expect7(S5.contains(5) && S5.intersects(5) && S5.containsLocation(5)).true() ;
+        t.expect8(LR(new TSRangeSet([[0, 3], [8, 3]]).complement(4))).is([[4, 1]]) ;
+        t.expect9(LR(S5.union(6).union(4))).is([[4, 3]]) ;
+        t.expectA(new TSRangeSet([1, 3]).contains(1.5)).false() ;   // a non-integer number is an invalid operand
+        t.expectB(new TSRangeSet([1, 3]).containsLocation(1.5)).false() ;
+    }) ;
+
+    group.unary("the deprecated aliases give the same results", async (t) => {
+        const A = new TSRangeSet([[0, 3], [5, 3], [10, 2]]) ;
+        const B = new TSRangeSet([[2, 4], [7, 4]]) ;
+        for (const op of [B, new TSRange(2, 7), [4, 2], 6, IV(1, 1)] as any[]) {
+            t.expect(A.substraction(op), 'substraction').is(A.subtraction(op)) ;
+            const [u1, u2, i1, i2, s1, s2] = [A.clone(), A.clone(), A.clone(), A.clone(), A.clone(), A.clone()] ;
+            u1.unionWidth(op) ; u2.unionWith(op) ;
+            i1.intersectWidth(op) ; i2.intersectWith(op) ;
+            s1.substractFrom(op) ; s2.subtractFrom(op) ;
+            t.expect(u1, 'unionWidth').is(u2) ;
+            t.expect(i1, 'intersectWidth').is(i2) ;
+            t.expect(s1, 'substractFrom').is(s2) ;
+        }
+    }) ;
+
+    group.unary("property test against a naive boolean array model", async (t) => {
+        const U = 80, OFF = 8 ;   // indexes -8..71
+        let seed = 0x1F2E3D4C ;
+        const rnd = (n:number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0 ; return (seed >>> 8) % n ; } ;
+        const bits = (s:TSRangeSet) => { const b = new Array<boolean>(U).fill(false) ; for (const r of s) { for (let i = r.location ; i < r.maxRange ; i++) { b[i + OFF] = true ; } } return b ; } ;
+        const rangeBits = (r:TSRange) => { const b = new Array<boolean>(U).fill(false) ; if (r.isValid) { for (let i = r.location ; i < r.maxRange ; i++) { b[i + OFF] = true ; } } return b ; } ;
+        const randomSet = () => { const a:TSRange[] = [] ; for (let k = rnd(7) ; k > 0 ; k--) { a.push(new TSRange(rnd(64), 1 + rnd(9))) ; } return new TSRangeSet(a) ; } ;
+        // a random operand and the range it stands for (null for a set)
+        const randomOperand = ():[any, TSRange|null, boolean[]] => {
+            switch (rnd(6)) {
+                case 0: { const n = rnd(70) - 3 ; const r = new TSRange(n, 1) ; return [n, r, rangeBits(r)] ; }
+                case 1: { const r = rnd(8) === 0 ? TSBadRange() : new TSRange(rnd(64), rnd(9)) ; return [r, r, rangeBits(r)] ; }
+                case 2: { const r = new TSRange(rnd(64), rnd(9)) ; return [[r.location, r.length], r, rangeBits(r)] ; }
+                case 3: { const r = new TSRange(rnd(64), 1 + rnd(9)) ; return [IV(r.location, r.length), r, rangeBits(r)] ; }
+                default: { const s = randomSet() ; return [s, null, bits(s)] ; }
+            }
+        } ;
+        const isNormalized = (s:TSRangeSet) => { const a = [...s] ; return a.every((r, i) => r.length > 0 && (i === 0 || a[i-1].maxRange < r.location)) ; } ;
+        const same = (s:TSRangeSet, b:boolean[]) => isNormalized(s) && bits(s).every((v, i) => v === b[i]) ;
+        const fails:Record<string, number> = {} ;
+        const check = (name:string, ok:boolean) => { if (!ok) { fails[name] = (fails[name] ?? 0) + 1 ; } } ;
+        for (let c = 0 ; c < 2000 ; c++) {
+            const S = randomSet(), sb = bits(S), S0 = S.clone() ;
+            const [op, r, ob] = randomOperand() ;
+            const sEmpty = !sb.some(v => v), oEmpty = !ob.some(v => v) ;
+            const idx = (b:boolean[]) => b.map((v, i) => v ? i : -1).filter(i => i >= 0) ;
+            // predicates
+            const subset = (a:boolean[], b:boolean[]) => a.every((v, i) => !v || b[i]) ;
+            let expContains:boolean ;
+            if (sEmpty || (r && !r.isValid)) { expContains = false ; }
+            else if (r?.isEmpty) { expContains = sb[r.location + OFF] ; }
+            else { expContains = !oEmpty && subset(ob, sb) ; }
+            check('contains', S.contains(op) === expContains) ;
+            check('intersects', S.intersects(op) === sb.some((v, i) => v && ob[i])) ;
+            check('containedIn', S.containedIn(op) === (!sEmpty && subset(sb, ob))) ;
+            let expCont:boolean ;
+            if (sEmpty || (r && !r.isValid)) { expCont = false ; }
+            else if (r?.isEmpty) { expCont = sb[r.location + OFF - 1] || sb[r.location + OFF] ; }
+            else { const si = idx(sb), oi = idx(ob) ; expCont = si.some(i => oi.some(j => Math.abs(i - j) <= 1)) ; }
+            check('continuousWith', S.continuousWith(op) === expCont) ;
+            // operations
+            check('union', same(S.union(op), sb.map((v, i) => v || ob[i]))) ;
+            check('intersection', same(S.intersection(op), sb.map((v, i) => v && ob[i]))) ;
+            check('subtraction', same(S.subtraction(op), sb.map((v, i) => v && !ob[i]))) ;
+            check('complement', same(S.complement(op), ob.map((v, i) => v && !sb[i]))) ;
+            if (!sEmpty) {
+                const lo = sb.indexOf(true), hi = sb.lastIndexOf(true) ;
+                check('complement()', same(S.complement(), sb.map((v, i) => i >= lo && i <= hi && !v))) ;
+            }
+            check('sources', S.isEqual(S0) && (!(op instanceof TSRangeSet) || same(op, ob))) ;
+            // mutators
+            const u = S.clone() ; u.unionWith(op) ; check('unionWith', same(u, sb.map((v, i) => v || ob[i]))) ;
+            const n = S.clone() ; n.intersectWith(op) ; check('intersectWith', same(n, sb.map((v, i) => v && ob[i]))) ;
+            const d = S.clone() ; d.subtractFrom(op) ; check('subtractFrom', same(d, sb.map((v, i) => v && !ob[i]))) ;
+            const self = S.clone() ; self.unionWith(self) ; self.intersectWith(self) ; check('self', same(self, sb)) ;
+            self.subtractFrom(self) ; check('self', self.count === 0) ;
+        }
+        t.expect0(fails).is({}) ;
     }) ;
 }),
 

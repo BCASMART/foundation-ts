@@ -1,21 +1,25 @@
 
-import { $count, $encoding, $isproperty, $length, $lse, $ok, $toint, $value } from './commons';
-import { $arrayFromBytes, $bufferFromBytes, $decodeBase64URL, $encodeBase64URL, $uint8ArrayFromBytes, __bufferFromBytes, __bytesFromDataLike, __checkBytes, __checkedByte, __uncheckedBytesFromDataLike } from './data';
+import { $lse, $toint } from './commons';
+import { $count, $encoding, $inbrowser, $isproperty, $ok, $strlen, $value } from './core';
+import { $arrayFromBytes, $bufferFromBytes, $decodeBase64URL, $encodeBase64URL, $uint8ArrayFromBytes, __bufferFromBytes, __bytesFromDataLike, __uncheckedBytesFromDataLike } from './data';
+import { __checkBytes, __checkedByte } from './bytescheck';
 import { FoundationEncodingsAliases } from './string_tables';
+import { $freeze } from './object';
 import TSCharsetDefinitions from './tscharsets.json' ;
 import { TSData } from './tsdata';
 import { TSError } from './tserrors';
 import { Bytes, Nullable, StringEncoding, TSDataLike, UINT16_MAX, uint8 } from './types';
-import { $inbrowser } from './utils';
 
 export type EncodingOrCharset = StringEncoding|TSCharset ;
 
+// this function may throw an error if the input value is a number array
+// with numbers which are not valid byte values (0-255)
 export function $charset(value:Nullable<EncodingOrCharset|TSDataLike>, defaultCharset:TSCharset=TSCharset.utf8Charset()):TSCharset
 {
     if (value instanceof TSCharset) { return value ; }
     if (typeof value === 'string') { return TSCharset.encoding(value as StringEncoding) ; }
     if (!$ok(value)) { return defaultCharset ; }
-    const found = TSCharset.charsetFromDataLike(value!) ;
+    const found = _charsetFromDataLike(value!) ;
     return $ok(found) ? found! : defaultCharset 
 }
 
@@ -46,13 +50,14 @@ export abstract class TSCharset {
     public static ansiCharset()       { return TSCharset._cachedCharset(TSCachedCharset.ANSI,   'ansi') ; }
     public static macCharset()        { return TSCharset._cachedCharset(TSCachedCharset.MAC,    'mac') ; }
 
+    // null for a null or undefined source (from JavaScript). Like everywhere in the framework,
+    // a plain array holding an element which is not a byte throws a TSError
     public static charsetFromDataLike(rawData:TSDataLike):TSCharset|null {
-        return _charsetFromBytes(__bytesFromDataLike('TSCharset.charsetFromDataLike()', rawData)) ;
+        return $ok(rawData) ? _charsetFromDataLike(rawData) : null ;
     }
 
-    // detects the charset of the data (defaultCharset if it cannot be detected) and decodes them.
-    // Like TextDecoder or a .NET StreamReader, a byte order mark is removed when it gave the charset
-    // (the stringFromData() methods keep it, like Buffer.toString(): '\uFEFF' in the returned string)
+    // detects the charset of the data (uses defaultCharset if it cannot be detected) and decodes them.
+    // This method remove the charset-detecting byte order mark if present.
     public static stringFromDetectedData(rawData:TSDataLike, defaultCharset:TSCharset = TSCharset.utf8Charset()):[string, TSCharset] {
         const bytes = __bytesFromDataLike('TSCharset.stringFromDetectedData()', rawData) ;
         const detected = _charsetFromBytes(bytes) ;
@@ -68,12 +73,12 @@ export abstract class TSCharset {
     }
 
     public readonly name:string ;
-    public readonly aliases:string[] ;
+    public readonly aliases:ReadonlyArray<string> ;    // frozen (only read when the charsets map is built)
 
     protected constructor(name:string, aliases?:string[]) {
-        if (!$length(name)) { TSError.throw('TSCharset.constructor(): trying to instanciate unamed RTF charset', { aliases:aliases }) ; }
+        if (!$strlen(name)) { TSError.throw('TSCharset.constructor(): trying to instanciate unamed RTF charset', { aliases:aliases }) ; }
         this.name = name ;
-        this.aliases = $ok(aliases) ? [... aliases!] : [] ;
+        this.aliases = $freeze($ok(aliases) ? [... aliases!] : []) ;
     }
     
     public static systemCharset():TSCharset {
@@ -81,9 +86,11 @@ export abstract class TSCharset {
     }
 
     // the charsets which are not Buffer encodings (UTF-16 big endian) are found by their names
+    // a non string (from JavaScript) used to throw a TypeError: it gives now the UTF-8 charset, like $encoding()
     public static encoding(enc:StringEncoding) { return $value(this.charset(enc), this.charset($encoding(enc))!) ; }
 
     public static charset(name:string):TSCharset|undefined {
+        if (typeof name !== 'string') { return undefined ; } // a non string (from JavaScript) used to throw a TypeError
         const map = TSCharset._charsetMap() ;
         return map.get(name.toLowerCase()) ;
     }
@@ -202,7 +209,7 @@ export abstract class TSCharset {
 
     // @ts-ignore
     public dataFromString(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):TSData {
-        return new TSData(this.bufferFromString(source), { dontCopySourceBuffer:true }) ;
+        return new TSData(this.bufferFromString(source, sourceStart, sourceEnd), { dontCopySourceBuffer:true }) ;
     }
 }
 
@@ -234,6 +241,8 @@ class TSLoadedCharset extends TSCharset {
                 this._toUnicodeTable[i] = String.fromCodePoint(uc) ;
             }
         }
+        // the shared instances are frozen (shallow: the tables stay unfrozen, they are read in the hot loops)
+        $freeze(this) ;
     }
 
     // the byte of a unicode code point, or -1 if it is not in the charset
@@ -300,7 +309,7 @@ class TSLoadedCharset extends TSCharset {
 // UTF-16 big endian: the bytes are swapped around the UTF-16 little endian Buffer encoding.
 // A last odd byte is ignored, like Buffer.toString('utf16le') does
 class TSUTF16BECharset extends TSCharset {
-    public constructor() { super('utf16be', ['utf-16be', 'utf_16be']) ; }
+    public constructor() { super('utf16be', ['utf-16be', 'utf_16be']) ; $freeze(this) ; }
 
     public unencodableIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number
     { return _loneSurrogateIndex(source, sourceStart, sourceEnd) ; }
@@ -326,6 +335,8 @@ class TSUTF16BECharset extends TSCharset {
 }
 
 class TSSystemCharset extends TSCharset {
+    public constructor(name:string, aliases:string[]) { super(name, aliases) ; $freeze(this) ; }
+
     // ascii, latin1, utf8 and utf16le are text encodings. base64, base64url and hex are the other way
     // round: stringToBytes() decodes a text into bytes, and stringFromBytes() encodes bytes into a text
     public unencodableIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
@@ -503,7 +514,7 @@ interface CharsetDefinition  {
 } ;
 
 function _systemEncoding():string {
-    if ($inbrowser()) { return document.characterSet ; }
+    if ($inbrowser()) { return typeof document !== 'undefined' ? document?.characterSet ?? 'utf-8' : 'utf-8' ; } // no document in a worker or in QuickJS
     const p = $isproperty(process, 'platform') ? process?.platform : 'linux' ;
     switch (p) {
         case 'darwin': return 'MacRoman' ;
@@ -539,6 +550,10 @@ export function $charsetFromBytes(bytes:Bytes):TSCharset|null {
     if ($ok(bytes)) { __checkBytes('$charsetFromBytes()', bytes, 0, bytes.length) ; } // the detection may not read all the bytes
     return _charsetFromBytes(bytes) ;
 }
+
+// throws a TSError for a plain array holding a non byte element
+function _charsetFromDataLike(rawData:TSDataLike):TSCharset|null 
+{ return _charsetFromBytes(__bytesFromDataLike('TSCharset.charsetFromDataLike()', rawData)) ; }
 
 // the bytes are already checked
 function _charsetFromBytes(bytes:Bytes):TSCharset|null {

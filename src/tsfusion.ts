@@ -1,4 +1,5 @@
-import { $capacityForCount, $defined, $ismethod, $isnumber, $length, $ok, $string } from "./commons";
+import { $string } from "./commons";
+import { $capacityForCount, $defined, $ismethod, $isnumber, $length, $ok, $strlen } from "./core";
 import { $equal } from "./compare";
 import { __uint8ArrayFromDataLike } from "./data";
 import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
@@ -22,8 +23,7 @@ export type TSFusionProcedure = (data:any, rootData:any, localContext:TSDictiona
     after of the end of the procedure.
 */
 
-/** @internal */
-export enum TSCharRole {
+enum TSCharRole {
     UnsignificantStarterChar = 0,
     StarterChar,
     InternalChar,
@@ -63,7 +63,7 @@ TSFusionContextTypes[ASTERISK]      = TSFusionContextType.Procedure ;
 TSFusionContextTypes[DOT]           = TSFusionContextType.Local ;
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
-const TSFusionForbiddenEncodings:Set<string> = new Set(['utf16le', 'utf16be', 'base64', 'base64url', 'hex']) ;
+const TSFusionForbiddenEncodings:ReadonlySet<string> = new Set(['utf16le', 'utf16be', 'base64', 'base64url', 'hex']) ;
 interface TSFusionConstant {
     name:uint8[] ; 
     value:any ;
@@ -100,10 +100,12 @@ export abstract class TSFusionTemplate {
     public static fromString(source:string, opts?:TSFusionTemplateOptions):TSStringTemplate|null
     { return TSStringTemplate.fromString(source, opts) ; }
 
-    protected constructor(src:TSDataLike, opts:TSFusionTemplateOptions = {}, paramCharset:TSCharset = TSCharset.utf8Charset() ) {
-        const sm = _ascii2data($length(opts.startingMark) ? opts.startingMark! : TSFusionTemplate.DefaultStartingMark) ;
-        const em = _ascii2data($length(opts.endingMark) ? opts.endingMark! : TSFusionTemplate.DefaultEndingMark) ;
-        const sepa = _ascii2data($length(opts.separator) ? opts.separator! : TSFusionTemplate.DefaultSeparator) ;
+    protected constructor(src:TSDataLike, opts?: Nullable<TSFusionTemplateOptions>, paramCharset?:Nullable<TSCharset>) {
+        if (!$ok(opts)) { opts = {}; }
+        if (!$ok(paramCharset)) { paramCharset = TSCharset.utf8Charset() ; }
+        const sm = _ascii2data($strlen(opts.startingMark) ? opts.startingMark! : TSFusionTemplate.DefaultStartingMark) ;
+        const em = _ascii2data($strlen(opts.endingMark) ? opts.endingMark! : TSFusionTemplate.DefaultEndingMark) ;
+        const sepa = _ascii2data($strlen(opts.separator) ? opts.separator! : TSFusionTemplate.DefaultSeparator) ;
         const debug = !!opts.debugParsing ;
         // a plain array element which is not a byte is reported with the class which is built (eg. new TSDataTemplate())
         const source = __uint8ArrayFromDataLike(`new ${new.target.name}()`, src) ; 
@@ -197,7 +199,7 @@ export class TSStringTemplate extends TSFusionTemplate {
     private _outputString:string|undefined = undefined ;
 
     public static fromString(source:string, opts?:TSFusionTemplateOptions):TSStringTemplate|null {
-        if (!$length(source)) { return null ; }
+        if (!$strlen(source)) { return null ; }
         try { return new TSStringTemplate(source, opts) ; }
         catch(e) {
             if (opts?.debugParsing) { $logterm('&0\n&R&w Data Parsing did encounter error &0\n&c'+$inspect(e)+'\n&o'+(e as Error).stack+"&0") ; }
@@ -269,7 +271,7 @@ export class TSHTMLTemplate extends TSGenericDataTemplate {
     private readonly _htmlCharset:TSCharset ;
 
     public static fromHTMLData(src:TSDataLike, opts?:TSFusionTemplateOptions):TSHTMLTemplate|null {
-        const source = __uint8ArrayFromDataLike('TSHTMLTemplate.fromHTMLData()', src) ; 
+        const source = __uint8ArrayFromDataLike('TSHTMLTemplate.fromHTMLData()', src) ; // a non byte element throws a TSError
         if (!$length(source)) { return null ; }  
         try { return new TSHTMLTemplate(source, opts) ; }
         catch(e) {
@@ -308,7 +310,7 @@ export class TSDataTemplate extends TSGenericDataTemplate {
 
     // default charset is UTF-8
     public static fromData(src:TSDataLike, encoding?:Nullable<EncodingOrCharset>, opts?:TSFusionTemplateOptions):TSDataTemplate|null {
-        const source = __uint8ArrayFromDataLike('TSDataTemplate.fromData()', src) ; 
+        const source = __uint8ArrayFromDataLike('TSDataTemplate.fromData()', src) ; // a non byte element throws a TSError
 
         if (!$length(source)) { return null ; }
         const charset = $charset(encoding) ;
@@ -405,9 +407,9 @@ function _data2ascii(d:Nullable<Bytes>, start?:number, end?:number)
 
 function _parseHTML(src:Uint8Array, options?:TSFusionTemplateOptions):[TSData, TSCharset]
 {
-    const startingMark = $length(options?.startingMark) ? options!.startingMark! : TSFusionTemplate.DefaultStartingMark ;
-    const endingMark   = $length(options?.endingMark)   ? options!.endingMark!   : TSFusionTemplate.DefaultEndingMark ;
-    const separator    = $length(options?.separator)    ? options!.separator!    : TSFusionTemplate.DefaultSeparator ;
+    const startingMark = $strlen(options?.startingMark) ? options!.startingMark! : TSFusionTemplate.DefaultStartingMark ;
+    const endingMark   = $strlen(options?.endingMark)   ? options!.endingMark!   : TSFusionTemplate.DefaultEndingMark ;
+    const separator    = $strlen(options?.separator)    ? options!.separator!    : TSFusionTemplate.DefaultSeparator ;
     const debug = !!options?.debugParsing ;
     
     if (debug) {
@@ -438,11 +440,11 @@ function _tochar(c:uint8):string { return String.fromCodePoint(c) ; }
 // and have different first characters
 function _fusionConstants(template:TSFusionTemplate):Array<TSFusionConstant> {
     return [
-        { name:_ascii2data('FUTURE'),    value:TSDate.future(), len:6 },
+        { name:_ascii2data('FUTURE'),    value:TSDate.futureDate, len:6 },
         { name:_ascii2data('NaN'),       value:Number.NaN,      len:3 },
-        { name:_ascii2data('PAST'),      value:TSDate.past(),   len:4 },
+        { name:_ascii2data('PAST'),      value:TSDate.pastDate,   len:4 },
         { name:_ascii2data('current'),   value:template,        len:7 },
-        { name:_ascii2data('false'),     value:false,           len:4 },
+        { name:_ascii2data('false'),     value:false,           len:5 },
         { name:_ascii2data('null'),      value:null,            len:4 },
         { name:_ascii2data('true'),      value:true,            len:4 },
         { name:_ascii2data('undefined'), value:undefined,       len:9 }
@@ -1198,8 +1200,8 @@ class HTMLFusionParser {
     private _endFusionElement() {
         const p = this.values['PATH'] ;
         if (!$length(p)) { this._back() ; return ; }
-        const c = _HTMLFusionContexts[_data2ascii(this.values['CONTEXT']).toUpperCase()] ;
-        const t = _HTMLFusionTypes[_data2ascii(this.values['TYPE']).toUpperCase()] ;
+        const c = this._fusionAttribute(_HTMLFusionContexts, 'CONTEXT') ;
+        const t = this._fusionAttribute(_HTMLFusionTypes, 'TYPE') ;
         this.target.appendBytes(this.sm) ; // {{
         this.target.appendBytes(c) ;  // '' or '@' or '$' or '/' or '*' or '+'
         this.target.appendBytes(p) ;  // var itself
@@ -1211,6 +1213,21 @@ class HTMLFusionParser {
             this.target.appendBytes(this.em) ; // WARNING: if we have a </fusion> after that, our marks will be false
         }
         this._reset() ;
+    }
+
+    // an unknown type or context used to crash (type) or to be taken as local (context)
+    private _fusionAttribute(dict:TSDictionary<uint8[]>, attribute:string):uint8[] {
+        const v = _data2ascii(this.values[attribute]) ;
+        const ret = dict[v.toUpperCase()] ;
+        if (!$ok(ret)) {
+            TSError.throw(`Malformed template structure : unknown ${attribute.toLowerCase()} '${v}' in fusion element at position ${this.last}.`, {
+                source:this.src,
+                attribute:attribute,
+                value:v,
+                position:this.last
+            }) ;
+        }
+        return ret ;
     }
 
     private _updateCharset() {

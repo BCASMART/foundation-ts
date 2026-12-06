@@ -1,8 +1,25 @@
-import { $declareAccessor, $declareMethod, $declareMethods, TSConstructor } from "../src/object";
+import { $declareAccessor, $declareMethod, $declareMethods, $deepFreeze, $freeze, TSConstructor } from "../src/object";
 import { TSTest } from "../src/tstester";
 import "../src/date";   // declares the Date.prototype.timestamp accessor
 import "../src/mapset"; // declares the Set.prototype.length accessor
 import "../src/array";  // declares the Array.prototype methods
+import "../src/strings";  // declares the String.prototype methods
+import "../src/number";   // declares the Number.prototype methods
+import "../src/data";     // declares the Uint8Array and ArrayBuffer methods
+import { $inbrowser } from "../src/utils";
+
+// %HasFastProperties() of V8 (node only), or null if the natives syntax cannot be enabled here
+function _v8FastPropertiesFunction():((o:object) => boolean)|null {
+    if ($inbrowser()) { return null ; }
+    try {
+        const v8 = (globalThis as any).process?.getBuiltinModule?.('v8') ;
+        if (!v8) { return null ; }
+        v8.setFlagsFromString('--allow-natives-syntax') ;
+        // the function must be compiled after the flag is set
+        return new Function('o', 'return %HasFastProperties(o)') as (o:object) => boolean ;
+    }
+    catch { return null ; }
+}
 
 // $declareMethod() / $declareAccessor() throw plain strings (the file is kept
 // independent from tserrors) ; t.expect(fn).toThrow() handles that.
@@ -140,7 +157,82 @@ export const objectGroups = TSTest.group("object.ts prototype declaration helper
         t.expect3(keys).is(['0', '1']) ;                         // no added method in for...in loops
         t.expect4([1, 2, 3].sum()).is(6) ;
         t.expect5([].last.name).is('last') ;
-        // aliases share the implementation of the aliased method
-        t.expect6(Date.prototype.leafInspect === Date.prototype.toISOString).true() ;
+        // aliases share the implementation of the aliased method (Date.prototype.leafInspect is no
+        // longer an alias of toISOString() since 1.8.14: it does not throw on an invalid Date)
+        class H { a() { return 1 ; } }
+        $declareMethods(H, { b:H.prototype.a } as any) ;
+        t.expect6((H.prototype as any).b === H.prototype.a).true() ;
+    }) ;
+
+    // V8 puts a prototype in the slow dictionary mode when it becomes the prototype of another object
+    // (eg. `class X extends String`) and makes it fast again only through objects, never through
+    // primitives: $declareMethod() / $declareAccessor() keep the extended prototypes fast (node only)
+    group.unary("built-in prototypes extended by foundation-ts keep fast properties in V8", async(t) => {
+        const fast = _v8FastPropertiesFunction() ;
+        if (!fast) { return ; }
+        const protos:[string, object][] = [
+            ['String', String.prototype], ['Array', Array.prototype], ['Number', Number.prototype],
+            ['Date', Date.prototype], ['Map', Map.prototype], ['Set', Set.prototype],
+            ['Uint8Array', Uint8Array.prototype], ['ArrayBuffer', ArrayBuffer.prototype]
+        ] ;
+        t.expect0(protos.filter(([, p]) => !fast(p)).map(([name]) => name)).is([]) ;
+        // a class extending a built-in class after the library is loaded does not make it slow
+        class XString extends String {}
+        class XNumber extends Number {}
+        t.expect1(new XString('a').length + new XNumber(2).valueOf()).is(3) ;
+        t.expect2(fast(String.prototype)).true() ;
+        t.expect3(fast(Number.prototype)).true() ;
+        // control (the check itself works): a prototype never declared on goes to dictionary mode
+        class P {}
+        t.expect4(fast(P.prototype)).true() ;
+        class XP extends P {}
+        t.expect5(new XP() instanceof P).true() ;
+        t.expect6(fast(P.prototype)).false() ;
+    }) ;
+    group.unary('$freeze()', async (t) => {
+        class K { public a = { b:1 } ; }
+        const o = { a:{ b:1 }, c:[1] }, arr = [1, [2]], fn = () => 1, k = new K(), re = /a/g, map = new Map() ;
+        t.expect0($freeze(o) === o && Object.isFrozen(o)).true() ;                       // returns its argument
+        t.expect1(Object.isFrozen(o.a) || Object.isFrozen(o.c)).false() ;                // shallow only
+        t.expect2($freeze(arr) === arr && Object.isFrozen(arr) && !Object.isFrozen(arr[1])).true() ;
+        t.expect3($freeze(fn) === fn && Object.isFrozen(fn)).true() ;
+        t.expect4($freeze(k) === k && Object.isFrozen(k) && !Object.isFrozen(k.a)).true() ;
+        t.expect5($freeze(re) === re && $freeze(map) === map && Object.isFrozen(re) && Object.isFrozen(map)).true() ;
+        t.expect6(() => { (o as any).a = 2 ; }).toThrow((e:any) => e instanceof TypeError) ;
+        const frozen = Object.freeze({ x:1 }) ;
+        t.expect7($freeze(frozen) === frozen).true() ;                                    // already frozen: as is
+        t.expect8([$freeze(1), $freeze('s'), $freeze(true), $freeze(null), $freeze(undefined)]).is([1, 's', true, null, undefined]) ;
+        const sym = Symbol('s'), big = BigInt(1) ;
+        t.expect9($freeze(sym) === sym && $freeze(big) === big).true() ;
+    }) ;
+
+    group.unary('$deepFreeze()', async (t) => {
+        const isTypeError = (e:any) => e instanceof TypeError ;
+        class K { public a = { b:1 } ; }
+        const re = /a/g, map = new Map([['k', { v:1 }]]), set = new Set([{ v:2 }]), k = new K() ;
+        const bare = Object.create(null) ; bare.x = { y:[1] } ;
+        const src:any = { a:{ b:{ c:[1, { d:2 }, [3]] } }, re, map, set, k, bare } ;
+        src.self = src ; src.a.b.up = src.a ;                                           // cycles
+        t.expect0($deepFreeze(src) === src).true() ;                                    // returns its argument
+        t.expect1([src, src.a, src.a.b, src.a.b.c, src.a.b.c[1], src.a.b.c[2], bare, bare.x, bare.x.y].every(o => Object.isFrozen(o))).true() ;
+        t.expect2([re, map, set, k, k.a, map.get('k'), [...set][0]].some(o => Object.isFrozen(o))).false() ;
+        t.expect3(() => { src.a.b.c[1].d = 3 ; }).toThrow(isTypeError) ;
+        t.expect4(() => { src.z = 1 ; }).toThrow(isTypeError) ;
+        t.expect5(src.a.b.c[1].d).is(2) ;
+        re.lastIndex = 0 ;
+        t.expect6([re.test('a'), re.test('a')]).is([true, false]) ;                     // lastIndex still writable
+        map.set('l', { v:3 }) ; set.add({ v:4 }) ; k.a.b = 2 ;
+        t.expect7([map.size, set.size, k.a.b]).is([2, 2, 2]) ;
+        // an already frozen object is not visited again (its content is left as is)
+        const inner = { e:1 } ;
+        const frozen = Object.freeze({ inner }) ;
+        t.expect8($deepFreeze({ frozen }).frozen === frozen).true() ;
+        t.expect9(Object.isFrozen(inner)).false() ;
+        const arr = [1, [2]] ;
+        t.expectA($deepFreeze(arr) === arr && Object.isFrozen(arr) && Object.isFrozen(arr[1])).true() ;
+        // primitives, null and undefined are returned as is
+        t.expectB([$deepFreeze(1), $deepFreeze('s'), $deepFreeze(true), $deepFreeze(null), $deepFreeze(undefined)]).is([1, 's', true, null, undefined]) ;
+        const fn = () => 1 ;
+        t.expectC($deepFreeze(fn) === fn && !Object.isFrozen(fn)).true() ;              // functions are left as is
     }) ;
 }) ;

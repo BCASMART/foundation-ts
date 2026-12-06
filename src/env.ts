@@ -1,8 +1,9 @@
 import { Nullable, StringDictionary, TSDataLike, TSDictionary, uint, unichar } from "./types";
-import { $count, $defined, $isarray, $isnumber, $issafekey, $isstring, $length, $ok, $string, $toint, $unsigned, $value, $valueornull } from "./commons";
+import { $string, $toint, $unsigned } from "./commons";
+import { $count, $defined, $ftrim, $isarray, $isnumber, $issafekey, $isstring, $ok, $strlen, $value, $valueornull, __isURL } from "./core";
 import { DefaultsConfigurationOptions } from "./tsdefaults";
 import { $exit, $logheader, $logterm } from "./utils";
-import { $ascii, $ftrim, $lines, $normspaces } from "./strings";
+import { $ascii, $lines, $normspaces } from "./strings";
 import { $charset } from "./tscharset";
 import { TSExtendedLeafNode, TSLeafNode, TSObjectNode, TSParser, TSParserActionContext } from "./tsparser";
 import { TSError } from "./tserrors";
@@ -55,7 +56,7 @@ function _parsenv(fn:string, source:Nullable<string|TSDataLike>, parserDefinitio
         return ret ;
     }
     const lines = $lines($isstring(source) ? source : $charset(opts?.encoding).stringFromData(source)) ;
-    if (!_interpretEnvLines(lines, ret, unary, backup, ctx)) { return null ; }
+    if (!_interpretEnvLines(lines, ret, unary, backup, ctx)) { backup?.restore() ; return null ; } // restore the merged dictionary
     if (!$ok(parser)) { return ret ; }
 
     const errors:string[]|undefined = ctx.debug ? [] : undefined ;
@@ -155,10 +156,10 @@ export interface TSArgsOptions {
 // if an url is specfied, we take the arguments from it
 // if there's nothin we try from the process itself
 export function $args(definition:TSArgumentDictionary, opts?:Nullable<TSArgsOptions>):[TSDictionary|null, string[]] {
-    const isURL = opts?.arguments instanceof URL || opts?.arguments instanceof TSURL ;
+    const isURL = __isURL(opts?.arguments) || opts?.arguments instanceof TSURL ;
     const url:Nullable<TSURL> = isURL ? _argumentsURL(opts!.arguments as URL|TSURL) : undefined ;
 
-    const vargs:any = process && process !== null && typeof process !== 'undefined' ? process?.argv : undefined ;
+    const vargs:any = typeof process !== 'undefined' ? process?.argv : undefined ; // no process in a browser
     const isvargs = !isURL && $isarray(vargs) ;
     const passedargs = $isarray(opts?.arguments) ;
 
@@ -204,7 +205,7 @@ export function $argCheck(exitStatus:number, errors:Nullable<string[]|TSArgsOpti
     const err = _argErrors(errors) ;
     const n = $count(err) ;
     if (n > 0) {
-        $logheader(`${$length(processName)?processName:'process'} did encounter ${n > 1 ? 'errors' : 'an error'}`, undefined, '&r', '&o') ;
+        $logheader(`${$strlen(processName)?processName:'process'} did encounter ${n > 1 ? 'errors' : 'an error'}`, undefined, '&r', '&o') ;
         $logterm(`&y${err!.join('.\n')}.&0\n`) ;
         if (exitStatus !== 0) { $exit(exitStatus) ; }
     }
@@ -640,12 +641,15 @@ class EnvLineParser {
     }
 
     private _substitutionLetterChar(c:number):boolean {
-        if (_envIsLetter(c)) { 
+        // a substitution name follows the same rules as a key name (see _parseKey())
+        if (c === _ENV_UNDERSCORE) {
+            this.vl++ ; if (this.vl > this.ctx.underscoreMax) { return this._underscoreOverload(this.p, "substitution") ; }
+        }
+        else if (_envIsLetter(c)) { 
             this.state = EnvValueState.SubstitutionVar ; 
             this.vl++ ; if (this.vl > this.ctx.variableMax) { return this._variableOverload(this.p, "substitution #1") ;}
         }
-        else if (c !== _ENV_UNDERSCORE) { return this._badchar(this.p, "substitution '_'") ; }
-        this.vl++ ; if (this.vl > this.ctx.underscoreMax) { return this._underscoreOverload(this.p, "substitution") ; }
+        else { return this._badchar(this.p, "substitution '_'") ; }
         return true ;
     }
 
@@ -661,7 +665,7 @@ class EnvLineParser {
         let variableValue:any = this.env[variable] ;
         if (!$ok(variableValue)) { variableValue = this.ctx.reference[variable] ; }
         variableValue = $string(variableValue) ;
-        if ($length(variableValue) > 0) { this.v += variableValue! ; }
+        if ($strlen(variableValue) > 0) { this.v += variableValue! ; }
         this.state = EnvValueState.Text ;
         this.p0 = this.p + 1 ;
     }

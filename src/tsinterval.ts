@@ -1,4 +1,5 @@
-import { $isint, $jsonobj, $ok } from "./commons";
+import { $jsonobj } from "./commons";
+import { $count, $isint, $isnumber, $ok } from "./core";
 import { Interval, TSBadRange, TSRange } from "./tsrange" ;
 import { TSDate } from "./tsdate";
 import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
@@ -15,22 +16,48 @@ import { TSError } from "./tserrors";
  *  and intersectionning methods compare the dates with
  *  their timestamps, so at the second
  ************************************************/
+/**
+ * A bound of an interval: a TSDate, a Date (converted in a TSDate) or null (or undefined) for an infinite bound
+ */
+export type TSIntervalBound = Nullable<TSDate|Date> ;
+
 export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> implements Interval
 {
-    // like TSRange, an interval with an end date anterior to its start date cannot be created
-    public constructor(first:Nullable<TSDate>, second:Nullable<TSDate>) {
-        super(first, second) ;
+    // like TSRange.make() and TSRange.fromArray(), null is returned for invalid parameters (see $isintervalparams()):
+    // a bound which is not a TSDate, a valid Date or null, or an end date anterior to the start date (it used to throw)
+    public static make(a:TSIntervalBound, b:TSIntervalBound):TSInterval | null
+    { return $isintervalparams(a, b) ? new TSInterval(a, b) : null ; }
+
+    public static fromArray(a:Nullable<TSIntervalBound[]>):TSInterval | null
+    { return $count(a) === 2 ? TSInterval.make(a![0], a![1]) : null ; }
+
+    // like TSRange, an interval with an end date anterior to its start date cannot be created. A Date bound is
+    // converted in a TSDate (it used to be kept as a Date), any other value than a TSDate, a valid Date or null throws.
+    // A start at TSDate.pastDate or an end at TSDate.futureDate is an infinite bound: it is stored as null, so that
+    // (TSDate.pastDate, d) is the interval (null, d). WARNING: this is only done when the interval is created
+    // (by the constructor, make() and fromArray()), not when first or second are changed afterwards
+    public constructor(first:TSIntervalBound, second:TSIntervalBound) {
+        const [a, okA] = _intervalBound(first, true) ;
+        const [b, okB] = _intervalBound(second, false) ;
+        if (!okA || !okB) {
+            TSError.throw('TSInterval.constructor(): bad bound (a TSDate, a valid Date or null is expected)', { first:first, second:second }) ;
+        }
+        super(a, b) ;
         if (!this.isValid) {
             TSError.throw('TSInterval.constructor(): second provided date is anterior to the first one', { first:first, second:second }) ;
         }
     }
 
-    public static make(a:Nullable<TSDate>, b:Nullable<TSDate>):TSInterval { return new TSInterval(a, b) ; }
+    get start():TSDate { return $ok(this.first) ? this.first! : TSDate.pastDate ; }
+	get end():TSDate { return $ok(this.second) ? this.second! : TSDate.futureDate ; }
 
-    get start():TSDate { return $ok(this.first) ? this.first! : new TSDate(TSDate.PAST) ; }
-	get end():TSDate { return $ok(this.second) ? this.second! : new TSDate(TSDate.FUTURE) ; }
-
-	public override clone():TSInterval { return new TSInterval(this.first, this.second) ; }
+    // first and second can be changed: the clone of an interval made invalid is not checked (it used to throw)
+	public override clone():TSInterval { 
+        const ret = new TSInterval(null, null) ;
+        ret.first = this.first ;
+        ret.second = this.second ;
+        return ret ;
+    }
 
     get hasSignificantRange():boolean {
 		if ($ok(this.first) && $ok(this.second)) {
@@ -66,15 +93,18 @@ export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> imp
 
     }
 
-    public hasSameRange(other:TSInterval):boolean {
-        return this.hasSignificantRange && other.hasSignificantRange && this.range.isEqual(other.range) ;
-        // infinite intervals never have the same range
+    public hasSameRange(other:Nullable<TSInterval>):boolean {
+        return this.hasSignificantRange && $ok(other) && other.hasSignificantRange && this.range.isEqual(other.range) ;
+        // infinite intervals never have the same range (nor null or undefined)
     }
 	
-    public containsDate(aDate:TSDate):boolean {
+    // like TSRange.containsLocation(), false for null, undefined or a value without a numeric timestamp
+    public containsDate(aDate:TSIntervalBound):boolean {
         if (!this.isValid || this.isEmpty) { return false ; } // an empty interval contains nothing, like an empty TSRange
 
-        let loc = aDate.timestamp ;
+        const d = aDate instanceof Date ? TSDate.fromDate(aDate) : aDate ;
+        const loc = d?.timestamp ;
+        if (!$isnumber(loc)) { return false ; }
 
         if (this.hasSignificantRange) { return this.range.containsLocation(loc) ; }
         else if ($ok(this.first)) { return loc >= this.start.timestamp ; }
@@ -83,8 +113,8 @@ export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> imp
         return true ; // a both way infinite interval always contains any date
     }
 
-    public intersects(other:TSInterval):boolean {
-        if (!this.isValid || !other.isValid || this.isEmpty || other.isEmpty) { return false ; } // like TSRange
+    public intersects(other:Nullable<TSInterval>):boolean {
+        if (!$ok(other) || !this.isValid || !other.isValid || this.isEmpty || other.isEmpty) { return false ; } // like TSRange (null too)
         else if (this.hasSignificantRange) {
             if (other.hasSignificantRange) { return this.range.intersects(other.range) ; }
             else if ($ok(other.first)) { return other.start.timestamp < this.end.timestamp  ; }
@@ -103,8 +133,8 @@ export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> imp
         return true ; // intersection with a both way infinite interval is always true
     }
     
-    public contains(other:TSInterval):boolean {
-        if (!this.isValid || !other.isValid || this.isEmpty) { return false ; } // an empty interval contains nothing
+    public contains(other:Nullable<TSInterval>):boolean {
+        if (!$ok(other) || !this.isValid || !other.isValid || this.isEmpty) { return false ; } // an empty interval contains nothing, nor null
         // like TSRange, an empty interval is contained if its date is (it used to be never contained)
         if (other.isEmpty) { return this.containsDate(other.start) ; }
         if (this.hasSignificantRange) {
@@ -119,13 +149,13 @@ export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> imp
         return true ; // a both ways infinite interval always contains any intervals
     }
 
-    public containedIn(other:TSInterval):boolean { return other.contains(this) ; }
+    public containedIn(other:Nullable<TSInterval>):boolean { return $ok(other) && other.contains(this) ; }
 
     // like TSRange.continuousWith(): the intervals intersect or touch, or one of them is an empty interval
     // (a date) inside the other one, ie. their intersection exists
-    // (an empty interval strictly inside the other one used to be not continuous with it)
-    public continuousWith(other:TSInterval) : boolean {
-		return this.intersectionInterval(other) !== null ;
+    // (an empty interval strictly inside the other one used to be not continuous with it). False for null, like TSRange
+    public continuousWith(other:Nullable<TSInterval>) : boolean {
+		return $ok(other) && this.intersectionInterval(other) !== null ;
 	}
 
     // smallest interval containing both intervals, even if they are disjoint (like TSRange.unionRange()).
@@ -135,7 +165,9 @@ export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> imp
     // is not valid. Like TSRange, the union of two empty intervals keeps their dates (an empty interval
     // at that date if they are equal, [b,c[ if they are not).
     // A new TSInterval is returned, made with the (immutable) TSDate instances of this and other.
-    public unionInterval(other:TSInterval):TSInterval|null {
+    // Like TSRange, a null (or undefined) other gives a copy of this (null if this is not valid)
+    public unionInterval(other:Nullable<TSInterval>):TSInterval|null {
+        if (!$ok(other)) { return this._validCopy() ; }
         if (!this.isValid || !other.isValid) { return null ; }
         return new TSInterval(TSInterval._unionBound(this.first, other.first, false), TSInterval._unionBound(this.second, other.second, true)) ;
     }
@@ -147,13 +179,17 @@ export class TSInterval extends TSCouple<Nullable<TSDate>, Nullable<TSDate>> imp
     // Returns null when TSRange.intersectionRange() returns a bad range: if one of the intervals is not
     // valid or if they are disjoint.
     // A new TSInterval is returned, made with the (immutable) TSDate instances of this and other.
-    public intersectionInterval(other:TSInterval):TSInterval|null {
+    // Like TSRange, a null (or undefined) other gives a copy of this (null if this is not valid)
+    public intersectionInterval(other:Nullable<TSInterval>):TSInterval|null {
+        if (!$ok(other)) { return this._validCopy() ; }
         if (!this.isValid || !other.isValid) { return null ; }
         const start = TSInterval._intersectionBound(this.first, other.first, true) ;
         const end = TSInterval._intersectionBound(this.second, other.second, false) ;
         if ($ok(start) && $ok(end) && end!.timestamp < start!.timestamp) { return null ; } // disjoint intervals
         return new TSInterval(start, end) ;
     }
+
+    private _validCopy():TSInterval|null { return this.isValid ? this.clone() : null ; } // same first and second
 
     // union bound: infinite (null) if one of the bounds is infinite, else the latest (or the earliest) one
     private static _unionBound(a:Nullable<TSDate>, b:Nullable<TSDate>, latest:boolean):TSDate|null {
@@ -214,3 +250,24 @@ export interface TSIntervalConstructor extends TSCoupleConstructor<Nullable<TSDa
     new (first:Nullable<TSDate>, second:Nullable<TSDate>): TSInterval ;
 }
 
+/**
+ * true if TSInterval.make(a, b) gives an interval: each bound is a TSDate, a valid Date or null (or undefined,
+ * an infinite bound), and the end date is not anterior to the start date (an empty interval is valid)
+ */
+export function $isintervalparams(a:TSIntervalBound, b:TSIntervalBound):boolean {
+    const [start, okA] = _intervalBound(a, true) ;
+    const [end, okB] = _intervalBound(b, false) ;
+    return okA && okB && (!$ok(start) || !$ok(end) || start!.timestamp <= end!.timestamp) ;
+}
+
+// the TSDate of a bound (null for an infinite bound) and whether the bound is valid. A start at the first date
+// (TSDate.pastDate) and an end at the last one (TSDate.futureDate) are infinite bounds
+function _intervalBound(v:any, isStart:boolean):[TSDate|null, boolean] {
+    if (v === null || v === undefined) { return [null, true] ; }
+    let d:TSDate|null = null ;
+    if (v instanceof TSDate) { d = v ; }
+    else if (v instanceof Date) { d = TSDate.fromDate(v) ; }
+    if (!$ok(d)) { return [null, false] ; }
+    const infinite = isStart ? d!.timestamp <= TSDate.pastDate.timestamp : d!.timestamp >= TSDate.futureDate.timestamp ;
+    return [infinite ? null : d, true] ;
+}

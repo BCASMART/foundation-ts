@@ -1,11 +1,13 @@
-import { $capacityForCount, $isarray, $isnumber, $isstring, $isunsigned, $lse, $ok, $tounsigned } from "./commons";
+import { $lse, $tounsigned } from "./commons";
+import { $capacityForCount, $isarray, $isnumber, $isstring, $isunsigned, $ok } from "./core";
 import { $crc16, $crc32, $hash, TSHashOptions, $slowhash, HashMethod } from "./crypto";
-import { $arrayBufferFromBytes, $dataAspect, $bufferFromArrayBuffer, $uint8ArrayFromBytes, $encodeBase64, $arrayFromBytes, $uint8ArrayFromDataLike, $dataXOR, $encodeBytesToHexa, $encodeBase64URL, $bufferFromHexaString, $decodeBase64, $decodeBase64URL, __bufferFromBytes } from "./data";
+import { $arrayBufferFromBytes, $dataAspect, $bufferFromArrayBuffer, $uint8ArrayFromBytes, $encodeBase64, $arrayFromBytes, $uint8ArrayFromDataLike, $dataXOR, $encodeBytesToHexa, $encodeBase64URL, $bufferFromHexaString, $decodeBase64, $decodeBase64URL, __bufferFromBytes, __uint8ArrayFromBytes } from "./data";
+import { __bytesView, __checkedByte } from "./bytescheck";
 import { $fullWriteBuffer, $readBuffer, $writeBuffer, TSWriteBufferOptions } from "./fs";
 import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
 import { TSError } from "./tserrors";
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
-import { Ascending, Bytes, Comparison, Descending, Nullable, Same, TSDataLike, TSEndianness, uint, uint16, uint32, uint8, UINT8_MAX } from "./types" ;
+import { __tsdataBytes, Ascending, Bytes, Comparison, Descending, Nullable, Same, TSDataLike, TSEndianness, uint, uint16, uint32, uint8, UINT8_MAX } from "./types" ;
 
 /**
  * TSData is a mutable buffer-like class. You cannot directly access the contained bytes in a TSData.
@@ -58,8 +60,12 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
             }
         }
         else if (source instanceof ArrayBuffer) {
-            this._buf = $bufferFromArrayBuffer(source) ;
-            this._len = this._buf.length ;
+            this._len = source.byteLength ;
+            if (opts.dontCopySourceBuffer) { this._buf = $bufferFromArrayBuffer(source) ; }
+            else {
+                this._buf = this._allocFn($capacityForCount(this._len as uint)) ;
+                $bufferFromArrayBuffer(source).copy(this._buf) ;
+            }
         }
         else if ($isarray(source) || source instanceof Uint8Array) {
             const slen = (source as Bytes).length ;
@@ -257,6 +263,9 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         return this._mbView ;
     }
     public get internalStorage():[Buffer, number] { return [this._buf, this._len] ; } // use that to your own risk
+
+    /** @internal — its logical bytes (a view, no copy), for the byte functions of compare.ts (see __bytesView()) */
+    public [__tsdataBytes]():Buffer { return this.mutableBuffer ; }
     
     public set length(n:number) {
         if (!$isunsigned(n)) { TSError.throw(`TSData.length = ${n} is not valid.`, { data:this, length:n}) ; }
@@ -288,38 +297,33 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
     public keys():    IterableIterator<number>           { return this.mutableBuffer.keys() ; }
     public values():  IterableIterator<number>           { return this.mutableBuffer.values() ; }
 
+    // a searched plain array holding a non byte element throws a TSError (even if the data is empty),
+    // like every method taking bytes
     public includes(value:Nullable<TSDataLike | number | string>, encoding?:Nullable<EncodingOrCharset>): boolean // NOSONAR: union used only here, no alias needed
     {
-        if (!$ok(value) || !this._len) { return false ; }
-        const data = _dataValue(value!, encoding) ; if (!$ok(data)) { return false ; }
-        return this._index(data!, 0 as uint) !== -1 ; 
+        const data = this._searched('TSData.includes()', value, encoding) ;
+        return $ok(data) && this._index(data!, 0 as uint) !== -1 ; 
     }
 
     public startsWith(value:Nullable<TSData | number | string>, encoding?:Nullable<EncodingOrCharset>):boolean 
     { 
-        if (!$ok(value) || !this._len) { return false ; }
-        const data = _dataValue(value!, encoding) ; if (!$ok(data)) { return false ; }
-        return this._matchesAt(data!, 0) ;
+        const data = this._searched('TSData.startsWith()', value, encoding) ;
+        return $ok(data) && this._matchesAt(data!, 0) ;
     }
 
     public endsWith(value:Nullable<TSDataLike | number | string>, encoding?:Nullable<EncodingOrCharset>):boolean {
-        if (!$ok(value) || !this._len) { return false ; }
-        const data = _dataValue(value!, encoding) ;    if (!$ok(data)) { return false ; }
-        return this._matchesAt(data!, this._len - _searchedLength(data)) ;
+        const data = this._searched('TSData.endsWith()', value, encoding) ;
+        return $ok(data) && this._matchesAt(data!, this._len - _searchedLength(data)) ;
     }
 
     public indexOf(value:Nullable<TSDataLike | number | string>, byteOffset?:Nullable<number>, encoding?:Nullable<EncodingOrCharset>): number {
-        if (!$ok(value) || !this._len) { return - 1 ; }
-        const data = _dataValue(value!, encoding) ; if (!$ok(data)) { return -1 ; }
-
-        return this._index(data!, $tounsigned(byteOffset)) ;
+        const data = this._searched('TSData.indexOf()', value, encoding) ;
+        return $ok(data) ? this._index(data!, $tounsigned(byteOffset)) : -1 ;
     }
     
     public lastIndexOf(value:Nullable<TSDataLike | number | Uint8Array>, byteOffset?:Nullable<number>, encoding?:Nullable<EncodingOrCharset>): number {
-        if (!$ok(value) || !this._len) { return - 1 ; }
-        const data = _dataValue(value!, encoding) ; if (!$ok(data)) { return -1 ; }
-
-        return this._rindex(data!, $tounsigned(byteOffset, (this._len - 1) as uint)) ;
+        const data = this._searched('TSData.lastIndexOf()', value, encoding) ;
+        return $ok(data) ? this._rindex(data!, $tounsigned(byteOffset, (this._len - 1) as uint)) : -1 ;
     }
 
     // with slice, you get a new TSData which holds a copy of the sliced data
@@ -365,7 +369,7 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         return $fullWriteBuffer(path, this, opts) ; 
     }
 
-    public equals(otherBuffer: Uint8Array): boolean { return this.isEqual(otherBuffer) ; }
+    public equals(otherBuffer: Uint8Array): boolean { return this._isEqualTo('TSData.equals()', otherBuffer) ; }
 
     public readInt8(offset:number = 0): number         { return this.getInt8(offset) ; }
     public readUInt8(offset:number = 0): number        { return this.getUint8(offset) ; }
@@ -475,20 +479,32 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         return ret ;
     }
 
-    public compare(other:any) : Comparison {
+    // a plain array holding a non byte element throws a TSError, like every method taking bytes.
+    // A byte container (an Uint8Array, an ArrayBuffer, a SharedArrayBuffer, an Uint8ClampedArray or a DataView)
+    // is compared by its bytes, without copy. Anything else is not comparable (undefined) and not equal (false)
+    public compare(other:any) : Comparison { return this._compareTo('TSData.compare()', other) ; }
+
+    public compareToData(other:Nullable<TSDataLike|Uint8ClampedArray|DataView|SharedArrayBuffer>) : Comparison
+    { return $ok(other) ? this._compareTo('TSData.compareToData()', other) : undefined ; }
+
+    public isEqual(other:any) : boolean { return this._isEqualTo('TSData.isEqual()', other) ; }
+
+    public isEqualToData(other:Nullable<TSDataLike|Uint8ClampedArray|DataView|SharedArrayBuffer>) : boolean
+    { return $ok(other) && this._isEqualTo('TSData.isEqualToData()', other) ; }
+
+    // ============ private methods =============== 
+    private _compareTo(fn:string, other:any) : Comparison {
         if (this === other) { return Same ; }
         else if (other instanceof TSData) { return Buffer.compare(this.mutableBuffer, other.mutableBuffer) as Comparison ; }
         else if (other instanceof Uint8Array) { return Buffer.compare(this.mutableBuffer, other) as Comparison ; }
-        else if (other instanceof ArrayBuffer) { return Buffer.compare(this.mutableBuffer, new Uint8Array(other)) as Comparison ; } // two views, no copy
         // a plain array is not converted: its elements would be truncated (256 compared as 0)
-        return $isarray(other) ? _compareToArray(this.mutableBuffer, other) : undefined ;
+        else if ($isarray(other)) { return _compareToArray(fn, this.mutableBuffer, other) ; }
+        // an ArrayBuffer, a SharedArrayBuffer, an Uint8ClampedArray or a DataView: two views, no copy
+        const view = __bytesView(other) ;
+        return view === undefined ? undefined : Buffer.compare(this.mutableBuffer, view) as Comparison ;
     }
 
-    // like compare(): a plain array holding something else than bytes is not comparable (it used to be truncated)
-    public compareToData(other:Nullable<TSDataLike>) : Comparison
-    { return $ok(other) ? this.compare(other) : undefined ; }
-
-    public isEqual(other:any) : boolean {
+    private _isEqualTo(fn:string, other:any) : boolean {
         if (this === other) { return true ; }
         if (other instanceof TSData) { 
             if (other._len !== this._len) { return false ; } 
@@ -498,23 +514,36 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
             if (other.length !== this._len) { return false ; } 
             return Buffer.compare(this.mutableBuffer, other) === 0 ;
         }
-        else if (other instanceof ArrayBuffer) {
-            // the length first, then two views (no copy)
-            return other.byteLength === this._len && Buffer.compare(this.mutableBuffer, new Uint8Array(other)) === 0 ;
-        }
-        return $isarray(other) && _isEqualToArray(this.mutableBuffer, other) ;
+        else if ($isarray(other)) { return _isEqualToArray(fn, this.mutableBuffer, other) ; }
+        // an ArrayBuffer, a SharedArrayBuffer, an Uint8ClampedArray or a DataView: the length first, then two views (no copy)
+        const view = __bytesView(other) ;
+        return view?.length === this._len && Buffer.compare(this.mutableBuffer, view) === 0 ;
     }
 
-    public isEqualToData(other:Nullable<TSDataLike>) : boolean
-    { return $ok(other) && this.isEqual(other) ; }
+    // the searched value, or null if it cannot be found (nothing searched, an empty data, an invalid number).
+    // A plain array is checked first: a non byte element throws a TSError, even if the data is empty
+    private _searched(fn:string, value:Nullable<TSDataLike | number | string>, encoding?:Nullable<EncodingOrCharset>):Uint8Array|number|null {
+        if ($isarray(value)) {
+            const bytes = __uint8ArrayFromBytes(fn, value) ;
+            return this._len ? bytes : null ;
+        }
+        return $ok(value) && this._len ? _dataValue(value!, encoding) : null ;
+    }
 
-    // ============ private methods =============== 
     private _splice(fn:string, targetStart:number, deleteCount:number, source?:Nullable<TSDataLike>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>, paddingByte?:Nullable<number>):this {
         if ($isarray(source)) {
             // a plain array is checked (and copied) before any change: a non byte element
             // throws a TSError and leaves the data unchanged
             const [, s, e] = $lse(source, sourceStart, sourceEnd) ;
             source = __bufferFromBytes(fn, source, { start:s, end:e }) ;
+            sourceStart = 0 ; sourceEnd = source.length ;
+        }
+        const view = $ok(source) ? __bytesView(source) : undefined ;
+        if (view?.buffer === this._buf.buffer) {
+            // the source shares our memory (this or a view on our ArrayBuffer): it would be
+            // modified while being read, so the bytes to insert are copied first
+            const [, s, e] = $lse(view, sourceStart, sourceEnd) ;
+            source = Buffer.from(view.subarray(s, e)) ;
             sourceStart = 0 ; sourceEnd = source.length ;
         }
         const [, start, end, len] = $lse(source, sourceStart, sourceEnd) ;
@@ -565,7 +594,7 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         if (!this._len) { return - 1 ;}
         const slen = _searchedLength(value) ;
         if (byteOffset >= this._len) { byteOffset = (this._len - 1) as uint ;}
-        if (slen <= 0 || byteOffset - slen + 1 < 0) { return -1 ; }
+        if (slen <= 0) { return -1 ; }
         return this.mutableBuffer.lastIndexOf(_searchable(value!), byteOffset) ;
     }
 
@@ -607,7 +636,9 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
     // if necessary and set the new length depending on
     // offset + n ;
     protected _mayGrowAtOffset(offset:number, n:number):number {
-        offset = Math.max(0, offset) ;
+        if (!$isunsigned(offset)) {
+            TSError.throw(`TSData.set(${offset}) is not a valid offset.`, { data:this, offset:offset, size:n }) ;
+        }
         const endPos = offset + n ;
         if (endPos > this._len) { 
             this._willGrow(endPos-this._len) ; 
@@ -631,10 +662,11 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
 }
 export type TSDataConstructor = new (source?:Nullable<TSDataLike|number>, opts?:TSDataOptions) => TSData;
 
+// a plain array is checked and converted before (see TSData._searched())
 function _dataValue(value:TSDataLike|number|string, encoding?:Nullable<EncodingOrCharset>):Uint8Array|number|null {
     if (typeof value === 'number') { return $isunsigned(value) ? value : null ; }
     if ($isstring(value)) { return $charset(encoding, TSCharset.binaryCharset()).uint8ArrayFromString(value) ; }
-    return $isarray(value) ? _searchedArray(value) : $uint8ArrayFromDataLike(value) ;
+    return $uint8ArrayFromDataLike(value) ;
 }
 
 // the Buffer of the browsers (feross/buffer) refuses a target which is not a Buffer in copy() (Node accepts an
@@ -653,34 +685,22 @@ function _searchable(value:number | Uint8Array):number | Buffer {
     return Buffer.from(value.buffer, value.byteOffset, value.length) ;
 }
 
-// a searched plain array holding a non byte element cannot be found: null, since a search never throws
-function _searchedArray(a:any[]):Uint8Array|null {
-    const n = a.length ;
-    const ret = new Uint8Array(n) ;
-    for (let i = 0 ; i < n ; i++) {
-        const v = a[i] ;
-        if (!$isunsigned(v, UINT8_MAX)) { return null ; }
-        ret[i] = v ;
-    }
-    return ret ;
+// element by element, without conversion. Every element is checked (whatever the lengths, even after
+// the first difference): an element which is not a byte throws a TSError naming the function fn
+function _isEqualToArray(fn:string, buf:Buffer, a:any[]):boolean {
+    const n = buf.length, m = a.length ;
+    let equal = n === m ;
+    for (let i = 0 ; i < m ; i++) { if (__checkedByte(fn, a, i) !== buf[i]) { equal = false ; } }
+    return equal ;
 }
 
-// element by element, without conversion: an element which is not a byte is never equal to a byte
-function _isEqualToArray(buf:Buffer, a:any[]):boolean {
-    const n = buf.length ;
-    if (a.length !== n) { return false ; }
-    for (let i = 0 ; i < n ; i++) { if (a[i] !== buf[i]) { return false ; } }
-    return true ;
-}
-
-// the order of Buffer.compare() (at equal common part, the shortest is the smallest),
-// or undefined if the array holds an element which is not a byte
-function _compareToArray(buf:Buffer, a:any[]):Comparison {
+// the order of Buffer.compare() (at equal common part, the shortest is the smallest). Every element
+// is checked (even after the first difference): an element which is not a byte throws a TSError
+function _compareToArray(fn:string, buf:Buffer, a:any[]):Comparison {
     const n = buf.length, m = a.length ;
     let ret:Comparison = undefined ;
     for (let i = 0 ; i < m ; i++) {
-        const v = a[i] ;
-        if (!$isunsigned(v, UINT8_MAX)) { return undefined ; } // even after the first difference
+        const v = __checkedByte(fn, a, i) ;
         if (ret === undefined && i < n && v !== buf[i]) { ret = buf[i] < v ? Ascending : Descending ; }
     }
     if (ret !== undefined) { return ret ; }

@@ -2,6 +2,180 @@
 
 Prior to version 1.6, foundation-ts release notes where included in commit contents. For better assessement of what was changed, from now on, we will maintain this release notes file.
 
+## version 1.8.14
+
+This version ends the SonarQube and complete audit of foundation-ts code. 
+
+
+#### Breaking changes
+
+- `TSURL.url()` now keeps an empty query (a lone `?`, eg. `https://a.com/x?`) in its `href`, like the `URL` class does: it used to be dropped. In that case, `search` is `'?'` (like `hash` is `'#'` for an empty fragment) and the option `refusesParameters` does not refuse it.
+- `TSInterval.make(start, end)` now returns `TSInterval | null`, like `TSRange.make()`: it gives `null` for invalid parameters and does not throw anymore.
+- `TSRange.make(location, length)` now returns `TSRange | null`: like `TSRange.fromArray()`, it gives `null` for invalid parameters.
+- `TSDate.dateByAddingTime()` (and so `dateByAddingSeconds()`, `...Minutes()`, `...Hours()`, `...Days()` and `...Weeks()`) now rounds the time to the nearest second, halves away from zero
+- An infinite time gives `TSDate.futureDate` or `TSDate.pastDate`, `NaN` or a non number throws a `TSError`.
+- `$durationcomponents()` (and the functions using it) throws a `TSError` for an infinite, `NaN` or non number duration, like for a negative one (`NaN` gave 0).
+- `$components2string()`, `$components2StringWithOffset()` and `$components2date()` throw a `TSError` for invalid components (they gave a wrong result). Components or strings with a year out of [`TSMinYear`, `TSMaxYear`] (eg. year 0) are now invalid: `$componentsarevalid()` refuses them, `$components2timestamp()` and the `TSDate` constructor throw, `TSDate.from...()`, the parsers and `$isodate()` give `null` (timestamps, `Date` objects and `dateByAdding...()` still give `TSDate.pastDate` or `TSDate.futureDate`).
+- `$timecomponents(), `$components()` and `Date.toComponents()` now throw a `TSError` for an invalid `Date`.
+- `TSDate.isDateSource(v)` is now exactly `TSDate.from(v) !== null`
+- `TSDate.from()` now accepts a `TSDate`.
+- `$components2stringformat()` throws a `TSError` for invalid components (it returned `null` before).
+- `$sqllike()` and `TSQualifier.LIKE()`: `%` and `_` now match new lines and astral characters (like emojis). A backslash followed by `%`, `_` or a backslash now gives this character, so that a literal `%` or `_` can be searched (`'50\%'`); any other backslash is still a backslash.
+- `$phoneFromString()`, `TSPhoneNumber.validity()` and `interpret()` now give `PhoneValidity.WrongLength` for a number which has the length of no phone plan of its country: it used to be `CountryNotFound`.
+- `$isdate()` of an invalid `Date` (`new Date(NaN)`) is now false.
+- `TSColor.cmyk()`, `TSColor.grayscale()` and `TSColor.rgbcomponents()` no longer throw for a parameter which is not a finite number: like `TSColor.rgb()`, they return the black of their color space. The finite values out of range are still clamped. An invalid value of `rgb(number)` or `rgb(string)` still gives black.
+- `TSList.removeNode()` throws a `TSError` for a node which does not belong to the list (a node of another list, already removed or never inserted). 
+- `new TSList()` throws a `TSError` for a non null source which is not iterable.
+- `HTMLContent` no longer extends `String` because it use to make `String.prototype` slow in V8.
+- `TSData` comparison and search methods (`isEqual()`, `isEqualToData()`, `equals()`, `compare()`, `compareToData()`, `includes()`, `indexOf()`, `lastIndexOf()`, `startsWith()`, `endsWith()`) now throw a `TSError` when given a plain array containing non-byte elements 
+- `$equal()` and `$compare()` between a `TSData` and such an array (in both orders) therefore throw too, and so do `$bytesequal()` and `$bytescompare()` (thus `$bytesorder()`) when one of their arguments is such an array (they returned `false` or `undefined`; `null` and `undefined` arguments keep their result).
+- `$bytesequal()`, `$bytescompare()` and `$bytesorder()` now only accept byte containers: arrays of bytes, `Uint8Array` (thus `Buffer`), `ArrayBuffer`, `TSData`, and also `Uint8ClampedArray`, `DataView` and `SharedArrayBuffer` (read as views on their bytes). Any other non null argument is never equal to anything, not even to itself (`false`), is not comparable (`undefined`), and `$bytesorder()` throws a `TSError` like `$order()` (`Impossible to order elements A and B`). A plain array holding a non byte element now always throws its `TSError`.
+- Did freeze or mark as ReadOnly several constants/instances of classes of foundation-ts.
+- `TSColor.hsl()` gave a wrong saturation when the greatest channel was above 0.5 and the lightness under 0.5 (eg. `rgb(153,51,51)` gave 33% instead of 50%). Fixed.
+- `TSRect.intersection()` (and `intersectionRect()`) throws a `TSError` for an invalid parameter. With `null` or `undefined`, it returns a copy of the rect.
+- `TSRect.intersection()`: an intersection without area is now always the empty rect `{ x:0, y:0, w:0, h:0 }`. The result is now either contained in both rects or this empty rect, the method is commutative, and `r1.intersection(r2).isEmpty` is `!r1.intersects(r2)`. 
+- Likewise, `TSRect.union()` (and `unionRect()`) of two empty rects now returns this canonical empty rect `(0, 0, 0, 0)` ; with only one empty operand, the result is still a copy of the other one.
+- `TSRect.union()` still throws for an parameter which is not a valid rect definition.
+- TSRect.contains()` tests a `TSFrame` (`{ x, y, w, h }`) as a rect (its origin used to be tested as a point), `TSRect.containsPoint()` always tests its parameter as a point (a `TSRect` was tested as a rect), and `TSRect.containsRect()` is `false` for a point (it was tested as a point). The coordinates of a point object must be finite numbers.
+- `TSRect.toArray()` now returns `[x, y, w, h]`: it wrongly use to return `[minX, minY, maxX, maxY]`.
+- `TSRangeSet` predicates (`contains()`, `intersects()`, `containedIn()`, `continuousWith()`) return `false` for an invalid, `null` or `undefined` operand (they threw); 
+- `TSRangeSet` operations return a copy for an invalid, `null` or `undefined` operand.
+- `TSRangeSet` mutators do nothing for `null` or `undefined`.
+- `TSRangeSet`: a non-integer number is an invalid operand.
+- `TSRangeSet.complement()` of an empty or invalid range gives an empty set (it uses to throw).
+- `$timeBetweenDates()` between two `Date` objects now throws a `TSError` if one of them is invalid. 
+- `Date.timeSinceDate()` and `TSDate.timeSinceDate()` follow `$timeBetweenDates()`: `null` is `TSDate.pastDate` and an invalid `Date` throws a `TSError` (it gave `NaN`).
+- `$timeisvalid()` : the components refuses fractional seconds.
+- `$components2StringWithOffset()`: `minutesOffset` is limited to ±18 h (±1080 minutes), a `TSError` beyond.
+- $datetimeDescription() now throws a TSError when its timezoneOffset (in seconds) is not an integer or is beyond ±18 hours (it was silently added to the date).
+- Date formats corrections: `%I` is the padded 12-hour hour and `%J` the non-padded 24-hour one (they were swapped); midday is `PM` and hour 0 is `12` (`%I`, `%K`).
+- `TSURL.auth` now gives the user info as written in the url, percent encoded like `URL.username`/`URL.password` (it was decoded).
+- `TSParser.define()` now returns `null` and fills `errors` for an invalid root definition (it returned an invalid parser).
+
+#### Corrections
+
+- `$datecompare()` compared the milliseconds of a `Date` with the fraction of a numeric timestamp. Fixed.
+- `$equal()` of two objects or two maps ignored the keys only present in the smaller one (eg. `{a:undefined}` equaled `{b:1}`). Fixed.
+- The `false` constant was refused in fusion templates. Fixed.
+- `TSData.fromString()` and `TSCharset.dataFromString()` ignored their range. Fixed.
+- `$parsedate()` of a lone day in English form returned null. Fixed.
+- `TSDate.toLocaleString()` used a wrong time zone offset around the daylight saving time changes. Fixed.
+- `$durationDescription()` returned an empty string for a fractional duration. Fixed (subseconds are ignored).
+- `TSData.splice()` with a source sharing its memory (itself or a view on its buffer) gave wrong bytes. Fixed.
+- `TSData.lastIndexOf()` missed a match starting before `byteOffset` when it ended after it. Fixed.
+- The `TSData` setters now throw a `TSError` on an invalid offset (a negative one overwrote the first byte).
+- An `ArrayBuffer` source was never copied by `$bufferFromDataLike()`, `$uint8ArrayFromDataLike()`, `$bytesFromDataLike()` with `forceCopy`, nor by `new TSData()` without `dontCopySourceBuffer`. Fixed.
+- `$bytesFromDataLike()` ignored `start` and `end` for an `Uint8Array` or a plain array. Fixed.
+- `$uint32ArrayFromUint8Array()` could return a negative last value (big endian, `complete`). Fixed.
+- `$random(max)` with a fractional `max` now uses its integer part (`$random(2.5)` drew in [0, 2^32[).
+- `$setCommonItializationVector()` now keeps a copy of the given bytes.
+- `$env()`: a substitution name now follows the rules of a key name (`${_X}` was refused), and an invalid line no longer leaves the previous variables written into the merge dictionary.
+- `$components()` and `$timecomponents()` of a number, and `$second/$minute/$hourFromTimestamp()`, `$dayOfYear()`, `$weekOfYear()`, `$dayOfWeekFromTimestamp()` now truncate and clamp the timestamp (`$components(1.5).second` was 1.5).
+- `new TSRangeSet([1, 5, 9])` threw: a number in the array is now the index n (a lone `[location, length]` pair keeps its meaning).
+- A delay above `TIMER_MAX_DELAY` (2^31-1 ms) for `$sleep()`, `$timeout()`, `TSRequest` timeouts, `TSCache` `sweepInterval` or `TSServer` `forceCloseMsTimeout` now throws a `TSError` (it fired after 1 ms).
+- A malformed percent sequence in the user info made `TSURL.url()` and `$isurl()` throw an `URIError`, and an encoded `:` in the user name became the password separator. Fixed.
+- `TSColor.valueOf()`, `toUnsigned()` and `toNumber()` were negative for an alpha <= 127 (thus not accepted back by `TSColor.rgb()`): they are now unsigned.
+- Separators (`.`, `-`, parentheses...) were refused in national phone numbers (eg. `06.12.34.56.78`). Fixed.
+- `$isleap()` now follows the proleptic Gregorian calendar (ISO 8601). Years 4, 400, 800, 1200 are now leap years.
+- `TSPhoneNumber.toString()` removed only the first character of a trunk code longer than one. Fixed.
+- A national phone number shorter than 5 characters was refused, while its international form was accepted. Fixed.
+- `TSPhoneNumber.exampleNumber()` built its number with the first part of the dummy twice, and returned null when the dummy was not a valid number of the phone plan: the dummies are now tried until one gives a valid number.
+- `TSURL.url()` accepted an url which hostname starts with an invalid character (eg. `https://[.com/`): it gave an empty hostname and an href which could not be parsed again. It is now refused (bad hostname).
+- `$ftrim()` of a non string (from JavaScript) threw a `TypeError`: it now gives `''`.
+- `TSDate.from()`, `fromDate()` and `fromZulu()` threw a `TSError` for an invalid `Date` (`new Date(NaN)`), and `fromString()` and `fromDateString()` a `TypeError` for a non string (from JavaScript): like the other `TSDate.from...()` methods, they now return `null`.
+- `TSDate.fromEpoch()` and `fromTimeStamp()` gave `null` for ±Infinity: like `from()`, they now give `TSDate.futureDate` or `TSDate.pastDate`.
+- The methods added to `Date` no longer throw on an invalid `Date` (`new Date(NaN)`): `leafInspect()` (thus `$insp()`) gives `'Invalid Date'`, `timestamp` is `NaN`, `isEqual()` / `compare()` with a `TSDate` give `false` / `undefined`; `$timeBetweenDates()` throws a `TSError`, like with a `NaN` number.
+- `TSCharset.charsetFromDataLike()` threw a `TypeError` for a `null` or `undefined` source (from JavaScript): it now returns `null`. A plain array (or an array-like value such as a string) holding an element which is not a byte still throws a `TSError`, like everywhere in the framework.
+- `$isodate()` of an invalid `Date` gave `'XXXX-XX-XXTXX:XX:XX'` instead of `null`.
+- `$components2date()`, `TSDate.toDate()` / `toUTCDate()` and `$timezoneOffsetWithComponents()` (thus `toTimezoneString()`) gave the year 1900+y for the years 1 to 99 (eg. `TSDate.pastDate.toDate()` was in 1901).
+- Error messages: `$timestamp(): …` without its arguments, `TSDate.constructor()` checks the number of arguments first, `dateByAddingWeeks()` / `...Days()` / … name themselves (not `dateByAddingTime()`).
+- `Date.timestamp` is clamped to [`TSMinTimeStamp`, `TSMaxTimeStamp`].
+- `$unit()` and `$bytes()` of `NaN` gave `'NaN undefinedm'` (and infinite values an absurd multiple): they now give `'NaN m'`, `'Infinity m'`...
+- `$left()` and `$right()` counted UTF-16 code units, so they could cut an astral character (like an emoji) in two: they now count characters.
+- `$valuesForKeyPath()` and the qualifiers threw a `TypeError` when an array of the key path contained a null element.
+- `TSInterval.clone()` threw when `first` or `second` had been changed so that the interval was invalid.
+- `TSInterval` methods accept `null` operands like `TSRange` (no more `TypeError`): union and intersection give a copy, the predicates `false`.
+- `TSParser`: an empty value of type `data` was written `''` by `stringify()` but `''` was refused by `parse()` and `validate()`. An empty string is now a valid (empty) data.
+- `TSURL.from()` threw a `TypeError` for a source which is not an `URL`: it now returns `null`, or throws a `TSError` with the `throwsError` option. With options, `from()` applies the same rules as `TSURL.url()` on the href of the URL (its protocol is accepted only if it is a standard one or if it is listed in `acceptedProtocols`).
+- `TSCharset.charset()` and `TSCharset.encoding()` threw a `TypeError` for a value which is not a string: `charset()` now returns `undefined` and `encoding()` the UTF-8 charset, like `$encoding()` and `$charset()`.
+- `TSPhoneNumber.fromString()`, `interpret()`, `validity()`, `exampleNumber()` (and `$phonenumber()`, `$isphonenumber()`, `$isophone()`) threw a `TypeError` for a country parameter which was not a `TSCountry`: an unknown code or another value now gives `null` (or `PhoneValidity.CountryNotFound`).
+- `TSCache.clear()` removed some items twice (with double `onEvict()` callbacks and a wrong `totalSize`) when an `onEvict()` callback changed the cache during the clear.
+- `TSList.toString()` wrote the `printer` into the given options object (and into the default ones, now frozen). 
+- `new TSList(null)` threw a `TypeError`: it now gives an empty list.
+- `$equal()` and `$compare()` compared typed array views as truncated copies of their elements and `DataView` as empty . Byte containers (`Uint8Array`, `Buffer`, `Uint8ClampedArray`, `ArrayBuffer`, `SharedArrayBuffer`, `DataView`) are now compared by their bytes, whatever their types and without any copy, like `$bytesequal()` and `$bytescompare()` do; the other typed arrays (`Int8Array`, `Uint16Array`, `Float64Array`, `BigInt64Array`...) are compared element by element, and only with a typed array of the same type: otherwise they are not equal and not comparable. A plain array is still never equal to a binary value.
+- `TSRect.intersects()` returned `true` for a parameter which is not a rect: it now returns `false`, and a `TSFrame` is tested as a rect.
+- `TSRect.containedIn()` threw a `TypeError` for a non-rect parameter: it now returns `false` (or tests it if it's a `TSFrame`). 
+- The `TSRect` methods `contains()`, `containsPoint()`, `containsRect()`, `containedIn()`, `intersects()`, `isEqual()` never throw and now answer `false` for an invalid parameter, 
+- The methods building a rect (`union()`, `intersection()`) throw a `TSError` for an invalid parameter.
+- `TSAssertFormat()` threw for a too small format with the option `oversizeRaise` instead of `undersizeRaise`: `undersizeRaise:true` now throws `TSAssertFormat() : size format too small`, and `oversizeRaise:true` only throws for a too large format.
+- No more `ReferenceError` without `Blob`, `URL`, `URLSearchParams`, `FormData` or `document` (eg. QuickJS, web workers).
+- `$timezoneOffsetWithComponents()` returns `null` (was `0`) for an unknown time zone or without Intl: `toTimezoneString()` then writes UTC.
+- `TSTester` now shows the message of an unexpected exception in Firefox, Safari and QuickJS.
+- `$components2string()` with a `null` or unknown form gave `undefined`: it now uses the standard form.
+- `$components2StringWithOffset()` wrote `form` and `minutesOffset` into the given options object, and threw a `TypeError` for non object options (from JavaScript), now ignored.
+- `toIsoString()`, `$isodate()` and `$components2StringWithOffset()` always produce ISO 8601: a `null` or non ISO form is `ISO8601` (`toIsoString(null)` gave the standard form, `$isodate(string, null)` gave `null`).
+- `$components2timestamp(null)` threw a `TypeError`: it now throws a `TSError`.
+- `new TSDate(Symbol())` threw a `TypeError`: a bad unique argument now throws `TSDate.constructor(): bad unique argument`.
+- `$datetimeDescription()` of a non date (eg. `'2020'`) threw a misleading `$timestamp()` error: it now throws `$datetimeDescription(): invalid date argument`.
+- `$dayOfWeekFromTimestamp()` and `$weekOfYear()` were wrong with a negative offset: any integer offset is normalized, a non integer one throws a `TSError`.
+- `$round()` altered large values (eg. `2**53`, `Number.MAX_VALUE` gave `Infinity`) and gave `NaN` for extreme decimal places: decimal places are now clamped in [-22, 22], halves are rounded away from zero symmetrically.
+- `TSCountry.countryForVATNumber()` returned null for a Greek VAT number with its official `EL` prefix. Fixed (VAT prefixes which are not ISO codes are now declared in a table).
+- `$insp()` threw on a null-prototype object: it is shown like Node (`[Object: null prototype] { ... }`), and a float or `Infinity` depth is now truncated or limited to 63 (was 0).
+- `$left()` and `$right()` ignored a float or `Infinity` length (`$left('abc', 2.5)` gave `'a'`): it is now truncated, `Infinity` gives the whole string.
+- `$map()` (and `filteredMap()`) wrote its defaults into the caller's options object (and threw on a frozen one). Fixed.
+- `TSQualifier.IN()` / `NIN()`: a null in a list of several values now means an absent or null value, as with one value (it matched nothing).
+- `$unit()`, `$bytes()`, `$meters()`: a float or `NaN` minimal/maximal unit gave `undefined` prefixes (now truncated, `NaN` is the default), decimal places are limited to 100 (threw a `RangeError`).
+- `TSList.toString()` threw on a null or undefined element: it is now printed empty, like `Array.join()`.
+- `TSTester`: `expect().gte()` / `lte()` passed on uncomparable values (e.g. `NaN`).
+- `TSTestGroup.unary()` no longer modifies its options object.
+- `TSDate.dateByAdding()` and co.: years or months added after days going out of bounds gave a date near the bound instead of the bound.
+- `TSDate.fromEpoch()` now truncates the epoch (the rounding depended on the side of 2001).
+- `$components2date()` throws on invalid milliseconds (`NaN` gave an invalid `Date`).
+- `TSDate.toString()` / `toLocaleString()` without format ignored the given locale: its default format is now used.
+- `TSDate.firstDateOfWeek()`, `TSDefaults.tmpDirectory` and `new TSRangeSet(<float>)` error messages now name the right function.
+- `$capacityForCount()` overflowed (negative or too small capacity) from about 1.43e9.
+- `LIKE` / `$sqllike()` with a non string pattern (eg. a number) matched nothing: it is used as a string.
+- `$partial()` / `$dict()`: number properties are accepted (they threw).
+- `$transliterateCP()` of a negative or non integer code point returns `''` (`null` if strict) instead of throwing a `RangeError`.
+- `$dataAspect()`: partial options are merged with the default ones.
+- `TSCountry`: alpha-2/alpha-3 conversions are trimmed and case insensitive; English months (Ireland locale) were in French.
+- `TSHTMLTemplate`: an unknown fusion `type` or `context` throws a malformed template `TSError` (`TypeError` or silently local).
+- `$timeBetweenDates()`: numbers are always truncated and clamped TSDate timestamps, even two numbers.
+- `$default()` / `TSDefaults.getValue()`: inherited keys (eg. `constructor`) give `undefined`, unsafe keys are never read.
+- `TSCrypto.crc32()` of a null source is `0` (it was `4294967294`).
+- `$password()` throws a `TSError` for a non unsigned integer length (`NaN`, `3.5`).
+- `$query()` added `?params` at the very end even when the base URL had a query or a fragment (eg. `?a=1?b=2`): parameters are now appended with `&` and inserted before the `#fragment`.
+- `$fullWriteBuffer()`: a failed atomic write no longer leaves its temporary file on disk.
+- `TSParser.encode()` gives the normalized form of leaf values, like `interpret()` (eg. `250` or `'fra'` give `'FR'` for a country, `'12'` gives `12` for a number).
+
+#### What's new ?
+
+- New static method `TSInterval.fromArray([start, end])` (like `TSRange.fromArray()`), new function `$isintervalparams(start, end).
+- New static accessors `TSDate.pastDate`, `TSDate.futureDate` and `TSDate.epochDate`: the first and last dates and the epoch are now shared and frozen instances, used everywhere in the framework. `TSDate.past()`, `TSDate.future()` and `TSDate.epoch()` are now deprecated. `new TSDate(TSDate.PAST)` still creates a new instance.
+- `Date.timeSinceDate()`, `TSDate.timeSinceDate()` and `TSDate.daysSinceDate()` accept any date-like argument (`Date`, `TSDate`, number, string, `null`), like `$timeBetweenDates()`.
+- New option `removesDotSegments` in `TSURLParseOptions`, for `TSURL.url()` and `TSURL.compose()`: the `.` and `..` segments of the path are removed, like the `URL` class does. By default, they are still kept.
+- New function `$normalizeurl(url)` which gives the normalized href of a `TSURL`, an `URL` or a string (RFC 3986 §6.2.2 and §6.2.3): lowercase protocol and hostname, compressed IPv6, no default port, decoded unreserved characters, uppercase percent-encodings, encoding of the characters RFC 3986 refuses (eg. `^` or `|` in a path), no dot segments. An `URL` is read as it is: it is not converted to a `TSURL`.
+- New methods `normalizedHref()` and `isSame(url)` on `TSURL` and on the `URL` class (non enumerable), and new function `$sameurl(a, b)`: two urls are the same if they have the same normalized href (eg. `https://A.com:443/a/../%7Eb` and `https://a.com/~b`). A string which is not a valid url is compared as it is. `TSURL.isEqual()` and `compare()` still compare the hrefs.
+- Known differences between `TSURL` and the `URL` class: `TSURL` keeps the default port of the protocol (eg. `https://a.com:443/`) and the dot segments by default; it escapes a `^` in a path, as the current WHATWG standard (2024) and the browsers do (Node 24 does not yet). `$normalizeurl()` gives the same result in all these cases.
+- The color caches of `TSColor` are now a permanent table (for web named colors black colors in all colourspaces), and a much faster fixed `TSCache` in size for all the rest of colors.
+- In V8 (Node, Chrome, Edge,…), the built-in prototypes extended by foundation-ts no longer go to the slow dictionary mode: all string methods were 1.5 to up to 6 times slower in the library and in the applications using it, once the library was loaded. `$declareMethod()` and `$declareAccessor()`now keep the prototype fast when an application extends a built-in class and we do not subclass built-in class anymore to avoid this risk.
+- New functions `$freeze()` and `$deepFreeze()`: first one freezes an object (or a function); second one recursively freezes plain objects and arrays (RegExp, Map, Set and class instances are left as is).
+- The arrays returned by `TSColor.rgb()` (for a CMYK or grayscale color) and `TSColor.cmykComponents()` (for an RGB color) are the internal cache of the color, shared by all its users: they are typed `readonly` and must never be modified (copy them, eg. `[...c.rgb()]`, to get a mutable array); they are not frozen for performance reasons.
+- `$bytesequal()`, `$bytescompare()` and `$bytesorder()` accept `ArrayBuffer` and `TSData` arguments (and `Uint8ClampedArray`, `DataView`, `SharedArrayBuffer`), compared with any other byte container without any copy (only the logical bytes of a `TSData` are read, not its whole capacity). All those functions are also really  faster.
+- The country parameter of `TSPhoneNumber.fromString()`, `interpret()`, `validity()`, `exampleNumber()` and of `$phoneFromString()`; …) may also be a country code (eg. `'FR'`, `'FRA'` or a numeric code like `250`).
+- `TSData.isEqual()` and `compare()` (and so `isEqualToData()`, `compareToData()`, `equals()`, `$equal()` and `$compare()`) now accept `DataView`, `Uint8ClampedArray` and `SharedArrayBuffer` arguments.
+- `TSRect.union()`, `intersection()`, `intersects()`, `containsRect()`, `containedIn()`,… and `contains()` now accept a `TSFrame` parameter, in addition to a `TSRect` and an array of numbers.
+- `$browserOS()` / `$inbrowser()`: safer, more accurate detection (workers, iPadOS, new `TSBrowserOS.chromeOS`).
+- new method `TSRangeSet.unionWith()`, `intersectWith()`, `subtractFrom()` and `subtraction()`. 
+  `unionWidth()`, `intersectWidth()`, `substractFrom()` and `substraction()` are now deprecated.
+- Every `TSRangeSet` method now accepts an index (an integer number `n`, ie. `[n, n+1[`) and a `TSRangeSet`; the mutators are linear with a `TSRangeSet`.
+- Hour, minute and second are now optional in the components given to the library (`null` or `undefined` is 0).
+- `new TSDate(y, m, d[, h[, mn[, s]]])` accepts 3 to 6 arguments.
+- `TSDate.dateByAdding()` (and `dateByAddingYears()` / `...Months()`) now accepts ±`Infinity` (giving `futureDate` / `pastDate`) and `null` / `undefined` (as 0) in any parameter; the `dateByAdding...()` shortcuts accept `null` / `undefined` (unchanged date).
+- A lot more tests (nearly 50 K) ans the tests also run under QuickJS: `npm run test:quickjs` which means you can use foundation-ts with `quick-js` (knowing that it's x10 slower)
+
+<hr/>
+
 ## version 1.8.13
 
 #### Breaking changes
@@ -31,37 +205,37 @@ Prior to version 1.6, foundation-ts release notes where included in commit conte
 
 #### Breaking changes
 
-- **The parsing of JSON and of external data is secured against the injection of unwanted code**: 
-    the `__proto__`, `constructor` and `prototype` keys are now ignored everywhere external data is read (`$jsonparse()`, `TSParser`, `$loadJSON()`, `TSRequest`, `TSServer`, `$env()`, `$fusion()`, `$partial()`...), and they cannot be read in a fusion template (using new function `$issafekey(key)`). 
-    Legitimate data using these keys lose them.
+- **The parsing of JSON and of external data is secured against the injection of unwanted code**:
+  the `__proto__`, `constructor` and `prototype` keys are now ignored everywhere external data is read (`$jsonparse()`, `TSParser`, `$loadJSON()`, `TSRequest`, `TSServer`, `$env()`, `$fusion()`, `$partial()`...), and they cannot be read in a fusion template (using new function `$issafekey(key)`).
+  Legitimate data using these keys lose them.
 - functions `$fusion()` and `$partial()` now throw an error when an argument is not an object (string, number, array, `Date`, `Map`...) and `$fusion()` like `$partial()` now returns the number of properties of the result.
 - Fusion templates:
-    - an empty array, `Set`, `Map` or collection is now considered as false in the tests (`{{v?:…}}`, `{{v!:…}}`);
-    - a `Date` object used as it is (without formatting) is now written in ISO 8601 + the server's offset 
-      (eg. `2024-05-01T12:20:00+02:00`);
-    - a `TSDataTemplate` now fails on a character which its charset cannot handle;
-    - a malformed number parameter is an error.
+  - an empty array, `Set`, `Map` or collection is now considered as false in the tests (`{{v?:…}}`, `{{v!:…}}`);
+  - a `Date` object used as it is (without formatting) is now written in ISO 8601 + the server's offset
+    (eg. `2024-05-01T12:20:00+02:00`);
+  - a `TSDataTemplate` now fails on a character which its charset cannot handle;
+  - a malformed number parameter is an error.
 - `TSServer` log levels were shifted: before `Errors` logged nothing, `Warnings` only the errors and `Infos` no information. Each level now logs what its name says, so the default level (`Warnings`) now logs the error responses (eg. the 404).
 
 #### Corrections
 
-- Fusion templates: 
-  - the global functions no longer pollute the caller's context, 
-  - the HTML templates write the values in the charset of the document, 
-  - the `\u` surrogate pairs give one character, 
-  - `capacity` is set instead of added, 
-  - a nested fusion no longer replaces the current output, 
-  - an unknown member of a primitive value is reported, 
-  - a `null` or `undefined` method parameter was wrongly removed, shifting the next ones: fixed, 
+- Fusion templates:
+  - the global functions no longer pollute the caller's context,
+  - the HTML templates write the values in the charset of the document,
+  - the `\u` surrogate pairs give one character,
+  - `capacity` is set instead of added,
+  - a nested fusion no longer replaces the current output,
+  - an unknown member of a primitive value is reported,
+  - a `null` or `undefined` method parameter was wrongly removed, shifting the next ones: fixed,
   - an HTML template ending inside an unclosed element got an extra `<` and `>` to avoid an error.
 - `$fusion()` with `fusionObjects` no longer wrongly changes `Date` objects and class instances into `{}`.
-- `TSCharset`: `base64url` failed in browsers, 
+- `TSCharset`: `base64url` failed in browsers,
 - Loaded charsets gave a 0 byte for some characters they cannot write: fixed.
-- Dates: 
-  - the `Computer` format wrongly wrote the day with 4 digits: fixed, 
+- Dates:
+  - the `Computer` format wrongly wrote the day with 4 digits: fixed,
   - dates with a time written by `$components2string()` could not be read again: fixed.
-- `$browserOS()` gave `macOS` for an unrecognized operating system: fixed. 
-- `$inspect()` of a CMYK `TSColor` did had a stray comma: fixed, 
+- `$browserOS()` gave `macOS` for an unrecognized operating system: fixed.
+- `$inspect()` of a CMYK `TSColor` did had a stray comma: fixed,
 - `TSRect.toString()` was malformed. Fixed.
 - `TSServer` static websites: a missing file stayed refused until the server stopped, even once created. It is now looked for again after `blacklistDuration` seconds (new website option, 60 by default). When the files cache is full, the least recently used file is now evicted (new files used to be no longer cached).
 
@@ -71,12 +245,12 @@ Prior to version 1.6, foundation-ts release notes where included in commit conte
 - `TSCharset` strict conversions, which refuse what the other conversions silently drop or change: `canEncode()`, `unencodableIndex()`, `strictStringToBytes()`, `canDecode()`, `undecodableIndex()`, `strictStringFromBytes()` and `strictStringFromData()`.
 - `TSServer`: the number of kept CORS preflight responses is now limited (new option `maxPreflightResponses`, 10000 by default).
 - New class `TSCache`, a cache whose keys can be any value, with:
+
   - an expiration given as a ttl (absolute or sliding), an end of life (`Date`, `TSDate` or TSDate timestamp) or computed from the value (`ttlOf()` option);
   - a maximum count and/or size, with `lru` (Least Recently Used), `fifo` (First In First Out) or `lfu` (Least Frequently Used) eviction mechanism ;
   - `getOrSet()`, which computes a missing value only once, optionally giving the expired value while computing the new one (`staleWhileRevalidate`);
   - statistics and an `onEvict()` callback.
-
-- function `$cache(name)` gives named caches shared by the application, 
+- function `$cache(name)` gives named caches shared by the application,
 - function `$memoize(fn)` caches the results of a function.
 
 <hr/>
@@ -129,8 +303,8 @@ This version removes ends the SonarQube analysis with new bug corrections and al
 - `TSQualifier.IN()` and `TSQualifier.NIN()` with `filterValues()` (and `filterWithQualifier()`): during each call, the primitive values (strings, numbers, booleans, bigints) of the IN and NIN qualifiers are put in a `Set` instead of being compared one by one to each tested value (more than several hundred times faster. The other values are still compared with `$equal()`, `validateValue()` is unchanged and the `validateValue()` method of a subclass is always called.
 - `$random()` (and therefore `$shuffle()`): is way faster. When the random bytes come from node crypto or `globalThis.crypto`, they are taken from a 4096 bytes pool (as node `crypto.randomInt()` does) instead of asking 7 bytes for each draw. With a provider set by `$setCryptoProvider()`, the bytes are asked as before.
 - `TSList` (and `TSRangeSet`) iteration: the generator is replaced by an iterator object which behaves the same way. It inherits the global `Iterator` class when it exists, so that the iterator helpers (`map()`, `filter()`, `take()`, `toArray()`...) are still available. The result is 1.5 to 3 times faster, except on very short lists.
-- **<u>Deprecated</u>**: 
-  - the `Array` method `shuffle()` (use `toShuffled()`, which follows the standard naming scheme for this kind of methods. 
+- **<u>Deprecated</u>**:
+  - the `Array` method `shuffle()` (use `toShuffled()`, which follows the standard naming scheme for this kind of methods.
   - former options type names `$mapOptions`, `$averageOptions`, `$normspacesOptions`, `$stringOptions`, `$partialOptions`, `$fusionOptions`, `$encryptOptions`, `$decryptOptions`, `$hashOptions`, `$passwordOptions`, `$unitOptions`, `$writeStringOptions`, `$writeBufferOptions`, `$c2StrWOffsetOpts`, `$durationDescriptionOptions`, `$envOptions` and `$parsedEnvOptions` (use the `TS...Options` interfaces above).
 
 <hr/>
@@ -163,7 +337,7 @@ This version does not trigger any SonarQube warnings or errors from SonarQube fo
   - a domain ending with one or more dots after a numeric label (eg. `abc@b.12.`, `abc@b.1..`),
   - a domain starting with a dot or containing an empty label, when it ends with digits (eg. `abc@.1`, `abc@..1`),
   - a numeric domain which is not an IPv4 address made of 4 numbers of 1 to 3 digits (eg. `abc@1.2`, `abc@1.2.3`, `abc@1234.5`, `abc@1.2.3.4.`).
-  IPv4 domains (eg. `a@192.168.0.1`) are still accepted, without checking that each number is at most 255, as before.
+    IPv4 domains (eg. `a@192.168.0.1`) are still accepted, without checking that each number is at most 255, as before.
 - `$durationNumber2StringFormat()` (and `$duration2String()`): a format ending with a `%` in the else part (`%b`) of a seconds part (`%{`) tested the days instead of the seconds to decide whether the `%` was written (eg. `"x%{%b%"` gave `"x%"` for a 1 second duration and `"x"` for a 1 day duration, instead of the opposite).
 - `$parsedenv()`: two names of the parser definition which are the same once trimmed (eg. `' AA'` and `'AA'`) now throw a `found duplicate name definition` error, as expected. The second definition used to silently replace the first one.
 - `TSQualifier.validateValue()`: the `validateValueForCondition` callback is now given to the qualifiers nested in an `AND`, `OR` or `NOT` qualifier. A nested composite qualifier with dictionary conditions (eg. `AND([OR([{ minAge:40 }])])`) used to throw `need a validateValueForCondition() callback`.
@@ -208,7 +382,7 @@ This version does not trigger any SonarQube warnings or errors from SonarQube fo
 
 #### What's new ?
 
-- @TSTrace` can now be given options, eg. `@TSTrace({ log:myLogger, write:myWriter, label:'Users.find' })`: specific outputs (the default ones are used for absent outputs) and a specific name for the traced method. `@TSTrace` without options still works.
+- @TSTrace`can now be given options, eg.`@TSTrace({ log:myLogger, write:myWriter, label:'Users.find' })`: specific outputs (the default ones are used for absent outputs) and a specific name for the traced method. `@TSTrace` without options still works.
 - `@TSTrace` can now be used as a standard TypeScript 5 method decorator, as well as a legacy one (with the `experimentalDecorators` option).
 - `TSParser` array nodes now also accept a `Set` or a `TSCollection` (eg. a `TSList`) in `validate()`, `interpret()` and `encode()` (which used to refuse them, so that a model with a `Set` field could not be encoded). The result is always an array, and the `_checker` function always receives an array. Strings, maps, typed arrays and one-shot iterators are still refused.
 - `TSInterval.unionInterval(other)` and `TSInterval.intersectionInterval(other)` give the union (the smallest interval containing both intervals, even disjoint ones) and the intersection of two intervals, like `TSRange.unionRange()` and `TSRange.intersectionRange()`, infinite bounds included (eg. `[2022, +∞[ ∩ ]-∞, 2023[` is `[2022, 2023[`). The intersection of touching intervals is an empty interval at their common date. Both methods return `null` if one of the intervals is not valid, and `intersectionInterval()` returns `null` for disjoint intervals (where `TSRange.intersectionRange()` returns a bad range).

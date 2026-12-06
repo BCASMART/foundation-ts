@@ -7,6 +7,7 @@ import { TSTest } from '../src/tstester';
 import { $password } from "../src/crypto";
 import { $length } from "../src/commons";
 import { TSData } from "../src/tsdata";
+import { TSCharset } from "../src/tscharset";
 import { $inbrowser } from "../src/utils";
 import { TSServer, TSServerLogLevel } from "../src/tsserver";
 import { uint16 } from "../src/types";
@@ -73,6 +74,16 @@ TSTest.group("$basicauth / $barerauth / $query edge cases", async (group) => {
         t.expect5($query('http://x', { e:[null, undefined, 'z'] })).is('http://x?e=z') ;
     }) ;
 
+    group.unary('$query() appends to an existing query and keeps the fragment last', async (t) => {
+        const q = { b:2, c:'3' } ;
+        t.expect0($query('http://x/p?a=1', q)).is('http://x/p?a=1&b=2&c=3') ;
+        t.expect1($query('http://x/p?', q)).is('http://x/p?b=2&c=3') ;
+        t.expect2($query('http://x/p?a=1&', q)).is('http://x/p?a=1&b=2&c=3') ;
+        t.expect3($query('http://x/p#top', q)).is('http://x/p?b=2&c=3#top') ;
+        t.expect4($query('http://x/p?a=1#top', q)).is('http://x/p?a=1&b=2&c=3#top') ;
+        t.expect5($query('/api/list', q)).is('/api/list?b=2&c=3') ;
+    }) ;
+
     group.unary('$generateMultiPartBodyString() — blob entries / skipping / empty', async (t) => {
         const B = '--bnd' ;
         const body = await $generateMultiPartBodyString({
@@ -99,13 +110,13 @@ TSTest.group("$basicauth / $barerauth / $query edge cases", async (group) => {
         const file = new File([bin], 'pho"to\r\n.png', { type:'image/png' }) ;
         const body = await $generateMultiPartBody({ field:'valeur é', file:file, blob:new Blob([bin]), 'we"ird\nkey':'v' }, B) ;
         t.expect0(body instanceof Uint8Array).true() ;
-        const text = new TextDecoder().decode(body!) ;
+        const text = TSCharset.utf8Charset().stringFromBytes(body!) ;
         // file names used to be never sent, quotes and line breaks are percent-encoded like browsers do
         t.expect1(text.includes('name="file"; filename="pho%22to%0D%0A.png"\r\nContent-Type: image/png\r\n')).true() ;
         t.expect2(text.includes('name="blob"; filename="blob"\r\nContent-Type: application/octet-stream\r\n')).true() ;
         t.expect3(text.includes('name="we%22ird%0Akey"')).true() ;
         // the file bytes are in the body, unchanged
-        const header = new TextEncoder().encode('Content-Type: image/png\r\n\r\n') ;
+        const header = TSCharset.utf8Charset().uint8ArrayFromString('Content-Type: image/png\r\n\r\n') ;
         const start = _indexOf(body!, header) + header.length ;
         t.expect4(Array.from(body!.slice(start, start + bin.length))).is(Array.from(bin)) ;
         t.expect5(await $generateMultiPartBody({ nope:42 as any }, B)).null() ;

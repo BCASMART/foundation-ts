@@ -4,6 +4,8 @@ import { TSDate } from "../src/tsdate";
 import { INT_MAX, INT_MIN, UINT_MAX, UUIDv1, UUIDv4 } from "../src/types";
 import { TSTest } from '../src/tstester';
 import { $uuid } from "../src/crypto";
+import { $length, $strlen } from "../src/core";
+import { HTMLContent } from "../src/strings";
 import { FoundationWhiteSpaces } from "../src/string_tables";
 import { TSDateForm } from "../src/tsdatecomp";
 import { $equal, $objectsequal } from "../src/compare";
@@ -21,6 +23,24 @@ TSTest.group("Commons — misc predicates & helpers", async (group) => {
         t.expect4($string(Symbol.for('registered'))).is('registered') ;
         t.expect5($symbol2string(Symbol.for('registered'))).is('registered') ;
         t.expect6($symbol2string(Symbol())).is('') ;
+    }) ;
+
+    group.unary('$strlen() counts real strings only', async (t) => {
+        t.expect0($strlen('abc')).is(3) ;
+        t.expect1($strlen('')).is(0) ;
+        t.expect2($strlen('😀é')).is(3) ;                          // UTF-16 code units, like String.length
+        t.expect3($strlen(null)).is(0) ;
+        t.expect4($strlen(undefined)).is(0) ;
+        // non-string values coming from JS give 0 where $length() would count them
+        t.expect5($strlen(12345 as any)).is(0) ;
+        t.expect6($strlen(['a', 'b'] as any)).is(0) ;
+        t.expect7($length(['a', 'b'] as any)).is(2) ;
+        t.expect8($strlen(new Uint8Array(4) as any)).is(0) ;
+        t.expect9($strlen(new String('abc') as any)).is(0) ;     // NOSONAR -- a String object is deliberately tested here
+        t.expectA($strlen(new HTMLContent('<b>x</b>') as any)).is(0) ;
+        t.expectB($length(new HTMLContent('<b>x</b>') as any)).is(8) ;
+        t.expectC($strlen({ length:5 } as any)).is(0) ;
+        t.expectD($strlen(true as any)).is(0) ;
     }) ;
 
     group.unary('$iswhitespace()', async (t) => {

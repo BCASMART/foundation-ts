@@ -1,6 +1,7 @@
 import { inspect } from "util";  
-import { $hexadump, $inbrowser, $insp, $jsonparse, $jsonstrip, $logterm, $mark, $noop, $sleep, $stack, $term, $termclean, $writeterm } from "../src/utils";
-import { TSTest } from '../src/tstester';
+import { $browserOS, $hexadump, $inbrowser, $insp, $inspect, $jsonparse, $jsonstrip, $logterm, $mark, $noop, $sleep, $stack, $term, $termclean, $writeterm, TSBrowserOS } from "../src/utils";
+import { TSTest, __unexpectedExceptionText } from '../src/tstester';
+import { $isobject, __browserOSFromGlobals } from "../src/core";
 import { TSDate } from "../src/tsdate";
 import { TSRange } from "../src/tsrange";
 import { TSColor } from "../src/tscolor";
@@ -129,12 +130,75 @@ export const utilsGroups =TSTest.group("Other utils functions", async (group) =>
     }) ;
 
     group.unary('$inbrowser() function', async(t) => {
+        const g:any = globalThis ;
         if ($inbrowser()) {
-            t.expect1(typeof document === 'undefined').false() ;
+            // a page has a DOM, a web worker or QuickJS has none, and none of them is Node
+            if (typeof window !== 'undefined') { t.expect1(typeof document === 'undefined').false() ; }
+            if (typeof document === 'undefined') { t.expect3(typeof g.process?.versions?.node).is('undefined') ; }
         }
         else {
             t.expect2(typeof document === 'undefined').true() ;
+            t.expect4(typeof g.process?.versions?.node).is('string') ;
         }
+        // the result is cached, and it is the detection done on the global object
+        t.expect5($browserOS()).is($browserOS()) ;
+        t.expect6(__browserOSFromGlobals(globalThis)).is($browserOS()) ;
+        if ($isobject(g.std) && $isobject(g.os) && String(g.navigator?.userAgent).startsWith('quickjs')) { // QuickJS
+            t.expect7($inbrowser()).true() ;
+            t.expect8([TSBrowserOS.linux, TSBrowserOS.macOS, TSBrowserOS.windows].includes($browserOS())).true() ;
+        }
+    }) ;
+
+    group.unary('__browserOSFromGlobals() detection', async(t) => {
+        const nav = (userAgent:string, more?:object) => ({ navigator:{ userAgent, ...more } }) ;
+        const dom = (userAgent:string, more?:object) => ({ window:nav(userAgent, more), document:{} }) ;
+        const node = { process:{ versions:{ node:'24.22.1' } } } ;
+        const cases:[any, TSBrowserOS, string][] = [
+            [node,                                                      TSBrowserOS.notInBrowser, 'Node'],
+            [{ ...node, navigator:{ userAgent:'Node.js/24' } },         TSBrowserOS.notInBrowser, 'Node 21+ (navigator)'],
+            [{ process:{ versions:{ node:'24.3.0', bun:'1.3.0' } } },   TSBrowserOS.notInBrowser, 'Bun'],
+            [{ ...node, ...dom('Mozilla/5.0 (Windows NT 10.0; Win64; x64)') }, TSBrowserOS.windows, 'jsdom or Electron'],
+            [{ process:{ env:{} }, ...dom('Mozilla/5.0 (X11; Linux x86_64)') }, TSBrowserOS.linux, 'page with a process polyfill'],
+            [{},                                                        TSBrowserOS.unknownOS, 'empty global object'],
+            [null,                                                      TSBrowserOS.unknownOS, 'null'],
+            [{ window:{} },                                             TSBrowserOS.unknownOS, 'window without document'],
+            [dom('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'), TSBrowserOS.macOS, 'Safari macOS'],
+            [dom('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15', { maxTouchPoints:5 }), TSBrowserOS.iOS, 'Safari iPadOS (desktop UA)'],
+            [dom('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'), TSBrowserOS.iOS, 'iPhone'],
+            [dom('AppleCoreMedia/1.0.0.21J354 (Apple TV; U; CPU OS 17_0 like Mac OS X; en_us)'), TSBrowserOS.tvOS, 'Apple TV'],
+            [dom('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36'), TSBrowserOS.android, 'Android'],
+            [dom('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'), TSBrowserOS.chromeOS, 'ChromeOS'],
+            [dom('Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0'), TSBrowserOS.linux, 'Firefox Linux'],
+            [dom('Mozilla/5.0 (X11; FreeBSD amd64; rv:120.0) Gecko/20100101 Firefox/120.0'), TSBrowserOS.unknownOS, 'FreeBSD'],
+            [dom('Mozilla/5.0 (X11; Linux x86_64)', { userAgentData:{ platform:'Windows' } }), TSBrowserOS.windows, 'client hints first'],
+            [dom('Mozilla/5.0 (Windows NT 10.0)', { userAgentData:{ platform:'' } }), TSBrowserOS.windows, 'empty client hints'],
+            [dom('', { platform:'MacIntel' }),                          TSBrowserOS.macOS, 'navigator.platform'],
+            [nav('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'),          TSBrowserOS.windows, 'web worker'],
+            [{ navigator:{ userAgent:'quickjs-ng/0.18.0' } },          TSBrowserOS.unknownOS, 'QuickJS without --std'],
+            [{ navigator:{ userAgent:'quickjs-ng/0.18.0' }, std:{}, os:{ platform:'darwin' } }, TSBrowserOS.macOS, 'QuickJS --std'],
+            [{ std:{}, os:{ platform:'linux' } },                       TSBrowserOS.linux, 'QuickJS (bellard)'],
+            [{ get window() { throw new Error('denied') ; } },          TSBrowserOS.unknownOS, 'throwing getter'],
+            [{ process:{ versions:{ node:'24' } }, get window() { return undefined ; }, get navigator() { throw new Error('denied') ; } }, TSBrowserOS.notInBrowser, 'Node, throwing navigator'],
+        ] ;
+        for (const [g, os, label] of cases) { t.expect(__browserOSFromGlobals(g), label).is(os) ; }
+    }) ;
+
+    group.unary('__unexpectedExceptionText() keeps the message whatever the stack format', async(t) => {
+        const err = (stack:string|undefined, message = 'bad thing', name = 'TypeError') => {
+            const e = new Error(message) ; e.name = name ;
+            Object.defineProperty(e, 'stack', { value:stack, configurable:true }) ;
+            return e ;
+        } ;
+        t.expect0(__unexpectedExceptionText(err('TypeError: bad thing\n    at f (a.js:1:1)'))).is('TypeError: bad thing\n    at f (a.js:1:1)') ; // V8
+        t.expect1(__unexpectedExceptionText(err('f@a.js:1:1\n@a.js:2:1\n'))).is('TypeError: bad thing\nf@a.js:1:1\n@a.js:2:1') ;      // SpiderMonkey, JavaScriptCore
+        t.expect2(__unexpectedExceptionText(err('    at f (a.js:1:1)\n'))).is('TypeError: bad thing\n    at f (a.js:1:1)') ;            // QuickJS
+        t.expect3(__unexpectedExceptionText(err(undefined))).is('TypeError: bad thing') ;
+        t.expect4(__unexpectedExceptionText(err('f@a.js:1:1', ''))).is('TypeError\nf@a.js:1:1') ;
+        t.expect5(__unexpectedExceptionText(err('a\nb\nc\nd\ne\nf\ng')).split('\n').length).is(6) ;
+        t.expect6(__unexpectedExceptionText('a string')).is($inspect('a string')) ;
+        // the real stack of this engine
+        const e = new RangeError('real one') ;
+        t.expect7(__unexpectedExceptionText(e).startsWith('RangeError: real one')).true() ;
     }) ;
 
     group.unary("$sleep() function", async (t) => {

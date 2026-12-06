@@ -1,4 +1,4 @@
-import { $count, $isarray, $isnumber, $ok } from "./commons";
+import { $count, $isarray, $isint, $isnumber, $ok } from "./core";
 import { TSError } from "./tserrors";
 import { TSList, TSListConstructor, TSListNode } from "./tslist";
 import { $comformsToInterval, Interval, TSBadRange, TSRange } from "./tsrange";
@@ -8,6 +8,28 @@ export type RangesLike = number|TSRange|Interval|TSRangeSet|number[] ;
 
 type trrs = TSRange|number|Interval|Array<number> ;
 type trrsa = Array<trrs> ;
+
+/**
+ * A sorted set of integer indexes (like NSIndexSet), stored as sorted, disjoint and not touching non empty
+ * TSRange instances. Like TSRange and TSInterval, it is not meant for continuous values.
+ *
+ * Operands (RangesLike) of all the methods: an integer number n (the index n, ie. the range [n, n+1[),
+ * a TSRange, a [location, length] array, an Interval (its range, eg. a TSInterval) or another TSRangeSet.
+ * A non-integer number (5.5, NaN, ±Infinity), an invalid array or any other value is an invalid operand.
+ *
+ * - predicates (containsLocation(), contains(), intersects(), containedIn(), continuousWith(), isEqual())
+ *   never throw: they return false for null, undefined or an invalid operand.
+ * - operations (union(), intersection(), subtraction(), complement()) return a new set and mutators (unionWith(),
+ *   intersectWith(), subtractFrom()) change the set: with null or undefined, operations return a copy and mutators
+ *   change nothing; they throw a TSError naming the called method for an invalid operand.
+ * - an empty or invalid range, or an empty set, is a valid operand holding no index: it adds or removes nothing,
+ *   and intersecting with it empties the set. This differs on purpose from TSRange.unionRange(), where an empty
+ *   range takes part with its location: an index set only holds indexes.
+ * - an empty set has no location: its range is TSBadRange(), so it is not valid (and it is empty).
+ *
+ * unionWidth(), intersectWidth(), substractFrom() and substraction() are deprecated aliases of unionWith(),
+ * intersectWith(), subtractFrom() and subtraction().
+ */
 export class TSRangeSet extends TSList<TSRange> implements Interval {
 
 	public constructor(v?:Nullable<TSRangeSet|trrs|trrsa>) {
@@ -90,7 +112,7 @@ export class TSRangeSet extends TSList<TSRange> implements Interval {
 
 	// here r must be a valid range
 	private _removeRange(r:TSRange):void {
-		if (!this.intersects(r)) { return ; }
+		if (!this._intersectsRange(r)) { return ; }
 		let l = this.first ;
 		while (l !== null && r.maxRange >= l.data.location) {
 			const inter = r.intersectionRange(l.data) ;
@@ -140,24 +162,18 @@ export class TSRangeSet extends TSList<TSRange> implements Interval {
 		}
 	}
 
-	// intersects the set with the union of the ranges of s (s may be this)
-	private _intersectRangeSet(s:TSRangeSet):void {
-		const inters = _sortedRangesIntersection([...this], [...s]) ;
-		this.clear() ;
-		// the intersections are new TSRange instances, already sorted, disjoint and not touching
-		inters.forEach(r => super.add(r)) ; // super here is just like this. This is JS at its best OOD.
+	/** true if `loc` is an integer index of the set (a non-integer number, NaN or a non number is never contained) */
+	public containsLocation(loc:Nullable<number>):boolean {
+		return $isint(loc) && $ok(this.search(r => r.containsLocation(loc))) ;
 	}
 
-	// Like TSRange: a number is a location, an empty range is a location (a point) and an invalid
-	// range or an empty set has no location. Only an argument of a wrong type throws.
-	public containsLocation(loc:number):boolean {
-		return $isnumber(loc) && $ok(this.search(r => r.containsLocation(loc))) ;
-	}
-
-	public contains(v:RangesLike):boolean {
-		const op = _operand(v, 'contains') ;
-		if (!this.hasSignificantRange) { return false ; }
-		if (typeof op === 'number') { return this.containsLocation(op) ; }
+	/**
+	 * true if every index of `v` is in the set. An empty range is contained if its location is,
+	 * an invalid range or an empty set is never contained. false for an invalid operand (never throws).
+	 */
+	public contains(v:Nullable<RangesLike>):boolean {
+		const op = _operand(v) ;
+		if (!op || !this.hasSignificantRange) { return false ; }
 		if (op instanceof TSRangeSet) {
 			return op.hasSignificantRange && this.range.contains(op.range) && _sortedRangesContain([...this], [...op]) ;
 		}
@@ -166,111 +182,143 @@ export class TSRangeSet extends TSList<TSRange> implements Interval {
 		return $ok(this.search(r => r.contains(op))) ;
 	}
 
-	public intersects(v:RangesLike):boolean {
-		const op = _operand(v, 'intersects') ;
-		if (!this.hasSignificantRange) { return false ; }
-		if (typeof op === 'number') { return this.containsLocation(op) ; }
+	/**
+	 * true if the set and `v` have at least one common index (an empty or invalid range, or an empty set,
+	 * intersects nothing). false for an invalid operand (never throws).
+	 */
+	public intersects(v:Nullable<RangesLike>):boolean {
+		const op = _operand(v) ;
+		if (!op || !this.hasSignificantRange) { return false ; }
 		if (op instanceof TSRangeSet) {
-			return op.hasSignificantRange && this.range.intersects(op.range) && $ok(op.search(r => this.intersects(r))) ;
+			return op.hasSignificantRange && this.range.intersects(op.range) && $ok(op.search(r => this._intersectsRange(r))) ;
 		}
-		return op.hasSignificantRange && $ok(this.search(r => r.intersects(op))) ; // an empty or invalid range intersects nothing
+		return this._intersectsRange(op) ;
 	}
 
-	public containedIn(v:TSRange|TSRangeSet|Interval|number[]):boolean {
-		const op = _operand(v, 'containedIn') ;
-		if (!this.hasSignificantRange || typeof op === 'number') { return false ; }
+	/**
+	 * true if every index of the set is in `v` (`containedIn(n)` is true only for the set {n}).
+	 * An empty set is contained in nothing. false for an invalid operand (never throws).
+	 */
+	public containedIn(v:Nullable<RangesLike>):boolean {
+		const op = _operand(v) ;
+		if (!op || !this.hasSignificantRange) { return false ; }
 		return op instanceof TSRangeSet ? op.contains(this) : op.contains(this.range) ;
 	}
 
-	// true if one of the ranges of the set intersects or touches the given range(s), so that their union
-	// joins them (like TSRange.continuousWith(), an empty range is a location, continuous with a range containing it)
-	public continuousWith(v:TSRange|TSRangeSet|Interval|number[]):boolean {
-		const op = _operand(v, 'continuousWith') ;
-		if (!this.hasSignificantRange || typeof op === 'number') { return false ; }
-		if (op instanceof TSRangeSet) { return $ok(op.search(o => this.continuousWith(o))) ; }
-		return op.isValid && $ok(this.search(r => r.continuousWith(op))) ;
+	/**
+	 * true if one of the ranges of the set intersects or touches one of the ranges of `v`, so that their
+	 * union joins them (like TSRange.continuousWith(), an empty range is a location, continuous with a range
+	 * containing or touching it). false for an invalid operand (never throws).
+	 */
+	public continuousWith(v:Nullable<RangesLike>):boolean {
+		const op = _operand(v) ;
+		if (!op || !this.hasSignificantRange) { return false ; }
+		if (op instanceof TSRangeSet) { return $ok(op.search(o => this._continuousWithRange(o))) ; }
+		return this._continuousWithRange(op) ;
 	}
 
-	// an empty or invalid range, or an empty set, adds nothing (it used to throw)
-	public unionWidth(v:RangesLike) {
-		for (const r of _operandRanges(_operand(v, 'unionWidth'))) { this._addRange(r) ; }
+	private _intersectsRange(r:TSRange):boolean { return r.hasSignificantRange && $ok(this.search(l => l.intersects(r))) ; }
+	private _continuousWithRange(r:TSRange):boolean { return r.isValid && $ok(this.search(l => l.continuousWith(r))) ; }
+
+	/** adds the indexes of `v` to the set. null or undefined changes nothing. Throws a TSError for an invalid operand */
+	public unionWith(v:Nullable<RangesLike>):void { this._unionWith(v, 'unionWith') ; }
+
+	/** removes the indexes of `v` from the set. null or undefined changes nothing. Throws a TSError for an invalid operand */
+	public subtractFrom(v:Nullable<RangesLike>):void { this._subtractFrom(v, 'subtractFrom') ; }
+
+	/**
+	 * keeps only the indexes of the set which are in `v`: an empty or invalid range, or an empty set, empties the set.
+	 * null or undefined changes nothing. Throws a TSError for an invalid operand
+	 */
+	public intersectWith(v:Nullable<RangesLike>):void { this._intersectWith(v, 'intersectWith') ; }
+
+	/** @deprecated - wrong name - use unionWith() */
+	public unionWidth(v:Nullable<RangesLike>):void { this._unionWith(v, 'unionWidth') ; }
+
+	/** @deprecated - wrong name - use subtractFrom() */
+	public substractFrom(v:Nullable<RangesLike>):void { this._subtractFrom(v, 'substractFrom') ; }
+
+	/** @deprecated - wrong name - use intersectWith() */
+	public intersectWidth(v:Nullable<RangesLike>):void { this._intersectWith(v, 'intersectWidth') ; }
+
+	private _unionWith(v:Nullable<RangesLike>, fn:string):void {
+		if (!$ok(v)) { return ; }
+		const op = _checkedOperand(v, fn) ;
+		// a set is merged in one pass, a single range is inserted in place
+		if (op instanceof TSRangeSet) { this._replaceRanges(_sortedRangesUnion([...this], [...op])) ; }
+		else if (op.hasSignificantRange) { this._addRange(op) ; }
 	}
 
-	// an empty or invalid range, or an empty set, removes nothing (it used to throw)
-	public substractFrom(v:RangesLike) {
-		for (const r of _operandRanges(_operand(v, 'substractFrom'))) { this._removeRange(r) ; }
+	private _subtractFrom(v:Nullable<RangesLike>, fn:string):void {
+		if (!$ok(v)) { return ; }
+		const op = _checkedOperand(v, fn) ;
+		if (op instanceof TSRangeSet) {
+			if (op.hasSignificantRange && this.hasSignificantRange) { this._replaceRanges(_sortedRangesDifference([...this], [...op])) ; }
+		}
+		else if (op.hasSignificantRange) { this._removeRange(op) ; }
 	}
 
-	// an empty or invalid range, or an empty set, has no common part with the set, which becomes empty (it used to throw)
-	public intersectWidth(v:RangesLike) {
-		const op = _operand(v, 'intersectWidth') ;
-		if (op instanceof TSRangeSet) { this._intersectRangeSet(op) ; return ; }
-		const ranges = _operandRanges(op) ;
-		if (ranges.length) { this._intersectRange(ranges[0]) ; }
+	private _intersectWith(v:Nullable<RangesLike>, fn:string):void {
+		if (!$ok(v)) { return ; }
+		const op = _checkedOperand(v, fn) ;
+		if (op instanceof TSRangeSet) { this._replaceRanges(_sortedRangesIntersection([...this], [...op])) ; }
+		else if (op.hasSignificantRange) { this._intersectRange(op) ; }
 		else { this.clear() ; }
 	}
-	
-	public union(v:RangesLike):TSRangeSet {
-		const op = _operand(v, 'unionWidth') ; // same checks and errors as unionWidth()
-		if (op instanceof TSRangeSet) {
-			// linear merge of the two sorted lists (adding the ranges one by one was quadratic)
-			const ret = new TSRangeSet() ;
-			ret._appendRanges(_sortedRangesUnion([...this], [...op])) ;
-			return ret ;
-		}
-		let ret = new TSRangeSet(this) ;
-		ret.unionWidth(op) ;
+
+	/** a new set with the indexes of the set and those of `v`. null or undefined gives a copy. Throws a TSError for an invalid operand */
+	public union(v:Nullable<RangesLike>):TSRangeSet {
+		if (!$ok(v)) { return this.clone() ; }
+		const op = _checkedOperand(v, 'union') ;
+		if (op instanceof TSRangeSet) { return TSRangeSet._fromRanges(_sortedRangesUnion([...this], [...op])) ; }
+		const ret = this.clone() ;
+		if (op.hasSignificantRange) { ret._addRange(op) ; } // a single range is inserted in place
 		return ret ;
 	}
 
-	public intersection(v:RangesLike):TSRangeSet {
-		let ret = new TSRangeSet(this) ;
-		ret.intersectWidth(v) ;
+	/** a new set with the indexes of the set which are in `v`. null or undefined gives a copy. Throws a TSError for an invalid operand */
+	public intersection(v:Nullable<RangesLike>):TSRangeSet {
+		if (!$ok(v)) { return this.clone() ; }
+		return TSRangeSet._fromRanges(_sortedRangesIntersection([...this], _operandRanges(_checkedOperand(v, 'intersection')))) ;
+	}
+
+	/** a new set with the indexes of the set which are not in `v`. null or undefined gives a copy. Throws a TSError for an invalid operand */
+	public subtraction(v:Nullable<RangesLike>):TSRangeSet { return this._subtraction(v, 'subtraction') ; }
+
+	/** @deprecated use subtraction() */
+	public substraction(v:Nullable<RangesLike>):TSRangeSet { return this._subtraction(v, 'substraction') ; }
+
+	private _subtraction(v:Nullable<RangesLike>, fn:string):TSRangeSet {
+		if (!$ok(v)) { return this.clone() ; }
+		return TSRangeSet._fromRanges(_sortedRangesDifference([...this], _operandRanges(_checkedOperand(v, fn)))) ;
+	}
+
+	/**
+	 * the indexes of the reference `v` which are not in the set. Without reference (null or undefined), the reference
+	 * is the range of the set (its gaps), and an empty set throws. An empty or invalid reference range, or an empty
+	 * reference set, gives an empty set. Throws a TSError for an invalid operand
+	 */
+	public complement(v?:Nullable<RangesLike>):TSRangeSet {
+		if (!$ok(v)) {
+			if (!this.hasSignificantRange) {
+				TSError.throw('TSRangeSet.complement(): call with no parameter on an empty range set', { parameter:v }) ;
+			}
+			return TSRangeSet._fromRanges(_sortedRangesDifference([this.range], [...this])) ;
+		}
+		return TSRangeSet._fromRanges(_sortedRangesDifference(_operandRanges(_checkedOperand(v, 'complement')), [...this])) ;
+	}
+
+	// ranges are new TSRange instances, sorted, disjoint and not touching
+	private static _fromRanges(ranges:TSRange[]):TSRangeSet {
+		const ret = new TSRangeSet() ;
+		ret._appendRanges(ranges) ;
 		return ret ;
 	}
 
-	public substraction(v:RangesLike):TSRangeSet {
-		const op = _operand(v, 'substractFrom') ; // same checks and errors as substractFrom()
-		if (op instanceof TSRangeSet) {
-			// linear sweep of the two sorted lists (removing the ranges one by one was quadratic)
-			const ret = new TSRangeSet() ;
-			ret._appendRanges(_sortedRangesDifference([...this], [...op])) ;
-			return ret ;
-		}
-		let ret = new TSRangeSet(this) ;
-		ret.substractFrom(op) ;
-		return ret ;
-	}
-
-	public complement(v?:TSRange|Interval|number[]):TSRangeSet {
-		if (!this.hasSignificantRange) {
-			if (!$ok(v)) {
-                TSError.throw('TSRangeSet.complement(): call with no parameter on an empty range set', { parameter:v}) ;
-            }
-			return new TSRangeSet(v) ;
-		}
-		if (!$ok(v)) { v = this.range ; }
-        else if ($isarray(v)) {
-            const r = TSRange.fromArray(v) ;
-            if (!$ok(r) || !r?.hasSignificantRange) {
-                TSError.throw('TSRangeSet.complement(): invalid range array parameter', { parameter:v}) ;
-            }
-			v = r! ;
-        }
-		else if (v instanceof TSRange) {
-			if (!v.hasSignificantRange) {
-                TSError.throw('TSRangeSet.complement(): invalid range parameter', { parameter:v}) ;
-            }
-		}
-		else {
-			if (!$comformsToInterval(v) || !(v as Interval).hasSignificantRange) {
-                TSError.throw('TSRangeSet.complement(): invalid interval parameter', { parameter:v}) ;
-            }
-			v = (v as Interval).range ;
-		}
-		let ret = new TSRangeSet(v) ;
-		ret.substractFrom(this) ;
-		return ret ;
+	// ranges are new TSRange instances, sorted, disjoint and not touching
+	private _replaceRanges(ranges:TSRange[]):void {
+		this.clear() ;
+		this._appendRanges(ranges) ;
 	}
 
 	// ============ TSObject conformance =============== 
@@ -296,7 +344,10 @@ export interface TSRangeSetConstructor extends TSListConstructor<TSRange>
 // normalizes the TSRangeSet constructor parameter to an array (v is not a TSRangeSet)
 function _rangeSetArgumentsArray(v:trrs|trrsa):trrsa {
     if ($isarray(v)) { return v as trrsa ; }
-    if ($isnumber(v)) { return [new TSRange(v as number, 1)] ; }
+    if ($isnumber(v)) {
+        if (!$isint(v)) { TSError.throw('TSRangeSet.constructor(): non integer number parameter', { parameter:v}) ; }
+        return [new TSRange(v as number, 1)] ;
+    }
     if ((v instanceof TSRange) || $comformsToInterval(v)) { return [v as trrs] ; }
     TSError.throw('TSRangeSet.constructor(): invalid parameter', { parameter:v}) ;
 }
@@ -312,22 +363,30 @@ function _rangesFromArray(v:trrsa):TSRange[] {
     return u.map(e => _rangeFromElement(e, v)) ;
 }
 
-// the argument of contains(), intersects()... as a location, a range (possibly empty or invalid) or
-// a range set. Throws only for an argument of a wrong type
-function _operand(v:any, fn:string):number|TSRange|TSRangeSet {
-    if (typeof v === 'number' || v instanceof TSRange || v instanceof TSRangeSet) { return v ; }
-    if ($isarray(v)) {
-        const r = TSRange.fromArray(v) ;
-        if (!$ok(r)) { TSError.throw(`TSRangeSet.${fn}(): invalid range array parameter`, { parameter:v}) ; }
-        return r! ;
+// the operand of a method as a range (possibly empty or invalid) or a range set, null if v is not a valid
+// operand. An integer number n is the index n, ie. the range [n, n+1[
+function _operand(v:any):TSRange|TSRangeSet|null {
+    if (v instanceof TSRange || v instanceof TSRangeSet) { return v ; }
+    if (typeof v === 'number') { return TSRange.make(v, 1) ; } // null for a non-integer number, NaN or ±Infinity
+    if ($isarray(v)) { return TSRange.fromArray(v) ; }
+    if ($comformsToInterval(v)) {
+        const r = (v as Interval).range ;
+        return r instanceof TSRange ? r : null ;
     }
-    if (!$comformsToInterval(v)) { TSError.throw(`TSRangeSet.${fn}(): invalid parameter`, { parameter:v}) ; }
-    return (v as Interval).range ;
+    return null ;
 }
 
-// the non empty ranges of an operand (a number is the [n, n+1[ range)
-function _operandRanges(op:number|TSRange|TSRangeSet):TSRange[] {
-    if (typeof op === 'number') { return [new TSRange(op, 1)] ; }
+// the operand of the operations and mutators: throws for an invalid operand (fn is the called public method)
+function _checkedOperand(v:any, fn:string):TSRange|TSRangeSet {
+    const op = _operand(v) ;
+    if (!op) {
+        TSError.throw(`TSRangeSet.${fn}(): ${$isarray(v) ? 'invalid range array parameter' : 'invalid parameter'}`, { parameter:v }) ;
+    }
+    return op! ;
+}
+
+// the non empty ranges of an operand
+function _operandRanges(op:TSRange|TSRangeSet):TSRange[] {
     if (op instanceof TSRangeSet) { return [...op] ; }
     return op.hasSignificantRange ? [op] : [] ;
 }
@@ -408,6 +467,10 @@ function _sortedRangesIntersection(a:TSRange[], b:TSRange[]):TSRange[] {
 function _rangeFromElement(e:trrs, v:trrsa):TSRange {
     let r:Nullable<TSRange> = undefined ;
     if (e instanceof TSRange) { r = e as TSRange ; }
+    else if (typeof e === 'number') {   // a number n is the index n
+        if (!$isint(e)) { TSError.throw('TSRangeSet.constructor(): invalid index parameter', { parameter:v}) ; }
+        r = new TSRange(e, 1) ;
+    }
     else if ($isarray(e)) { r = TSRange.fromArray(e as Array<number>) ; }
     else if ($comformsToInterval(e) && (e as Interval).hasSignificantRange) { r = (e as Interval).range ; }
     if (!$ok(r)) { TSError.throw('TSRangeSet.constructor(): invalid array parameter', { parameter:v}) ; }

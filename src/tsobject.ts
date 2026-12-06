@@ -1,5 +1,5 @@
 import { Comparison } from "./types";
-import { $ismethod } from "./commons";
+import { $ismethod } from "./core";
 
 export interface TSObject {
 	toString(): string ;

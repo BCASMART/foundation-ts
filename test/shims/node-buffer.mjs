@@ -7,9 +7,10 @@
 // differences with Node (eg. copy() and indexOf() refuse an Uint8Array which is not
 // a Buffer, toString() does not know base64url) and the library must manage them.
 // =============================================================================
-import * as feross from '../../node_modules/buffer/index.js' ;
+// 'buffer/' (with its slash) is the npm package, not Node's builtin, and is not caught by the 'buffer' alias of the builds
+import * as feross from 'buffer/' ;
 
 const { Buffer } = feross ;
 
-export * from '../../node_modules/buffer/index.js' ;
+export * from 'buffer/' ;
 export { Buffer } ;

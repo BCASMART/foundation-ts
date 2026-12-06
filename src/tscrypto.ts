@@ -1,4 +1,4 @@
-import { $length, $ok } from "./commons";
+import { $length, $ok } from "./core";
 import { Nullable, uint16, uint32 } from "./types";
 
 /** @internal */
@@ -32,7 +32,7 @@ export class TSCrypto {
     { 
         return $ok(source) ? 
                (TSCrypto._crc(source!, 0 ^ -1, TSCrypto.TSCRC32Table, 0x00ffffff) ^ -1) >>> 0 as uint32 :
-               ((0 ^ 1) ^ -1) >>> 0 as uint32 ; 
+               0 as uint32 ; 
     }
 
     static readonly TSCRC16ARCTable = [

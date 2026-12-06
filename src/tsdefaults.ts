@@ -1,14 +1,15 @@
-import { $isarray, $isobject, $issafekey, $isstring, $length, $ok, $value, $valueornull } from "./commons";
+import { $ftrim, $inbrowser, $isarray, $isobject, $issafekey, $isstring, $ok, $strlen, $value, $valueornull } from "./core";
 import { continent, ContinentNames, Countries, country, Currencies, currency, language, Languages, Nullable, StringDictionary, StringTranslation, TSDictionary } from "./types";
 import { $absolute, $isdirectory, $readBuffer } from "./fs";
 import os from 'os' // NOSONAR: no 'node:' prefix for webpack 5
 import { TSCountry } from "./tscountry";
 import localesList from './locales.json'
-import { $inbrowser, $logterm } from "./utils";
+import { $logterm } from "./utils";
 import { $env } from "./env";
-import { $ascii, $ftrim, $strictascii } from "./strings";
+import { $ascii, $strictascii } from "./strings";
 import { TSError } from "./tserrors";
 import { EncodingOrCharset } from "./tscharset";
+import { $deepFreeze, $freeze } from "./object";
 
 export type LocaleInfo = language|country|TSCountry|Locales ;
 export interface Locales {
@@ -53,6 +54,12 @@ export type CurrenciesInfo = { [key in Currencies]?: { [key in Languages]?:Parti
 export interface CurrencyInfo { unit:string ; units:string ; subunit:string ; subunits:string, code?:string, subcode?:string }
 export class TSDefaults {
 	private static __instance: TSDefaults ;
+    // true only while the constructor loads the countries: TSCountry.__loadCountries() builds
+    // its tables only then, so that an external call cannot load them with other locales
+    private static __loadingCountries = false ;
+
+    /** @internal — read by TSCountry.__loadCountries() */
+    public static get __isLoadingCountries():boolean { return TSDefaults.__loadingCountries ; }
 
     /**
      * LOCALES (mostly date/time locales) are set in 8 common EEC languages
@@ -68,8 +75,11 @@ export class TSDefaults {
      * This default management system is primarely meant to be used with EEC
      * countries. So we have the 27 countries of the EEC here + some other
      * to complete the panel of the european nations and some others like the US.
+     *
+     * The Locales objects are shared by the whole application (returned by reference by
+     * locales() and $locales()): they are deeply frozen at load time.
      */
-    private static readonly __locales = localesList as Locales[] ;
+    private static readonly __locales = $deepFreeze(localesList as Locales[]) ;
     private _defaultLanguage:language ;
     private _defaultCurrency:currency ;
     private _defaultCountry:TSCountry ;
@@ -99,8 +109,11 @@ export class TSDefaults {
         }) ;
         
         this._managedLocalesMap = managedLocales ;
-        const cmap = TSCountry.loadCountries(managedLocales, this._managedLanguages) ;
-        const c = cmap.get(Countries.FR) ;
+        TSDefaults.__loadingCountries = true ;
+        try { TSCountry.__loadCountries(managedLocales, this._managedLanguages) ; }
+        finally { TSDefaults.__loadingCountries = false ; }
+        // the countries are loaded now: TSCountry.country() does not call TSDefaults.defaults() again
+        const c = TSCountry.country(Countries.FR) ;
         if (!$ok(c)) { 
             TSError.throw(`Did not find country '${Countries.FR}' to be the default`) ;
         }
@@ -154,9 +167,12 @@ export class TSDefaults {
         else if (!$isobject(loc)) {
             TSError.throw(`Impossible to add non string-dictionary localization to language '${lang}'`, { language:lang, localizations:loc }) ;
         }
+        // the stored dictionary is a new frozen object (returned by reference by localizations()):
+        // we never freeze the caller's object. A StringDictionary is flat (string values), so a
+        // shallow freeze of our merged copy is enough (and does not freeze any nested object of the caller)
         let actualLocalization = this._localizations[lang] ;
-        if (!$ok(actualLocalization)) { this._localizations[lang] = {...loc} ; }
-        else { this._localizations[lang] = {...actualLocalization, ...loc} ; }    
+        if (!$ok(actualLocalization)) { this._localizations[lang] = $freeze({...loc}) ; }
+        else { this._localizations[lang] = $freeze({...actualLocalization, ...loc}) ; }
     }
     
     public localizations(locale:Nullable<TSCountry|string>) : StringDictionary {
@@ -180,7 +196,7 @@ export class TSDefaults {
     public locales(locale?:Nullable<TSCountry|string>):Locales {
         if (locale instanceof TSCountry) { return locale.locales ; }
         locale = $strictascii($ftrim(locale)) ;
-        if ($length(locale) > 0) {
+        if ($strlen(locale) > 0) {
             const locales = this._managedLocalesMap.get(locale!.toLowerCase()) ;
             if ($ok(locales)) { return locales ; }
 
@@ -216,7 +232,7 @@ export class TSDefaults {
     }
     
     public get tmpDirectory() {
-        TSError.assertNotInBrowser('TSDefaults.setTmpDirectory') ;
+        TSError.assertNotInBrowser('TSDefaults.tmpDirectory') ;
         return this._tmpDirectory ;
     }
     public setTmpDirectory(path:string) {
@@ -229,20 +245,21 @@ export class TSDefaults {
 
     // these 3 methods permits using software to store global values on unique Defaults instance
     public setValue(key:string, value:any) {
-        if ($length(key) && $issafekey(key)) { // see $issafekey()
+        if ($strlen(key) && $issafekey(key)) { // see $issafekey()
             if ($ok(value)) {
                 this._values[key] = value ;
             }
-            else if ($ok(this._values[key])) {
+            else if (Object.hasOwn(this._values, key)) {
                 delete this._values[key] ;
             }
         }
     }
 
     public getValue(key:string):any { 
-        const v = this._values[key] ;
+        if (!$issafekey(key)) { return undefined ; } // unsafe keys are never read, here or in process.env
+        const v = Object.hasOwn(this._values, key) ? this._values[key] : undefined ; // only own properties, never inherited ones
         if ($ok(v)) { return v }
-        return !$inbrowser() && $isobject(process) && $isobject(process.env) ? process.env[key] : undefined ; 
+        return !$inbrowser() && $isobject(process) && $isobject(process.env) && Object.hasOwn(process.env, key) ? process.env[key] : undefined ; 
     }
 
     public configure(path?:Nullable<string>, opts?:Nullable<DefaultsConfigurationOptions>) {
@@ -251,7 +268,7 @@ export class TSDefaults {
             TSError.throw('TSDefaults.configure(): process.env is not defined', { path:path, options:opts}) ;
         }
         const debug = !!opts?.debug ;
-        path = $absolute($length(path) > 0 ? path! : '.env') ;
+        path = $absolute($strlen(path) > 0 ? path! : '.env') ;
     
         const buffer = $readBuffer(path) ;
         if (!$ok(buffer)) { 

@@ -8069,6 +8069,8 @@ function __buildTransliterationData() {
 
   function transliterateCP(cp: number, strict:boolean = false):string|null {
     let stridx = 0;
+    // a negative or non integer code point used to throw a RangeError (String.fromCodePoint())
+    if (!Number.isInteger(cp) || cp < 0 || cp > 0x10FFFF) return strict ? null : "" ;
     if      (cp <= 0x7f)     return String.fromCodePoint(cp)
     else if (cp <= 0xFFFF)   stridx = lookupPage(_bmp_l1,  _bmp_pd,  cp);
     else if (cp <= 0x1FFFF)  stridx = lookupPage(_p1_l1,   _p1_pd,   cp - 0x10000);

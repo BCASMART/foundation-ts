@@ -1,7 +1,8 @@
 import { TSTest } from "../src/tstester";
-import { Same, TSDictionary } from "../src/types";
-import { TSURL } from "../src/tsurl";
-import { $length } from "../src/commons";
+import { Descending, Same, TSDictionary } from "../src/types";
+import { $normalizeurl, $sameurl, TSURL, TSURLParseOptions, TSURLSource } from "../src/tsurl";
+import { $isstring, $isurl, $length } from "../src/commons";
+import { TSParser } from "../src/tsparser";
 import { TSError } from "../src/tserrors";
 
 /**
@@ -42,6 +43,26 @@ interface URLTestDefinition {
     href?: string,
     auth?:string
 
+}
+
+// each pair of urls as strings, TSURLs and URLs, in both orders, with $sameurl() and the isSame() and normalizedHref() methods
+function _sameURLErrors(list:string[][], expected:boolean):string[] {
+    const forms = (s:string):TSURLSource[] => [s, TSURL.url(s)!, new URL(s)] ;
+    const errors:string[] = [] ;
+    for (const [a, b] of list) {
+        for (const x of forms(a)) { 
+            for (const y of forms(b)) { errors.push(..._sameURLPairErrors(x, y, $normalizeurl(b), expected)) ; }
+        }
+    }
+    return errors ;
+}
+
+function _sameURLPairErrors(x:TSURLSource, y:TSURLSource, ny:string|null, expected:boolean):string[] {
+    const errors:string[] = [] ;
+    if ($sameurl(x, y) !== expected || $sameurl(y, x) !== expected) { errors.push(`${x} / ${y}`) ; }
+    const m = x as URL ; // same methods on TSURL and URL
+    if (!$isstring(x) && (m.isSame(y) !== expected || (m.normalizedHref() === ny) !== expected)) { errors.push(`method ${x} / ${y}`) ; }
+    return errors ;
 }
 
 export const TSURLGroups = [
@@ -148,9 +169,9 @@ export const TSURLGroups = [
             },
           
             'http://user%3Apw@www.example.com/': {
-              href: 'http://user:pw@www.example.com/',
+              href: 'http://user%3Apw@www.example.com/',            // like URL, an encoded ':' is not the password separator
               protocol: 'http:',
-              auth: 'user:pw',
+              auth: 'user%3Apw',
               host: 'www.example.com',
               hostname: 'www.example.com',
               pathname: '/',
@@ -346,7 +367,7 @@ export const TSURLGroups = [
               href: 'http://atpass:foo%40bar@127.0.0.1:8080/path?search=foo#bar',
               protocol: 'http:',
               host: '127.0.0.1:8080',
-              auth: 'atpass:foo@bar',
+              auth: 'atpass:foo%40bar',
               hostname: '127.0.0.1',
               port: '8080',
               pathname: '/path',
@@ -525,7 +546,7 @@ export const TSURLGroups = [
           
             'http://a@b@c/': {
               protocol: 'http:',
-              auth: 'a@b',
+              auth: 'a%40b',
               host: 'c',
               hostname: 'c',
               href: 'http://a%40b@c/',
@@ -546,7 +567,7 @@ export const TSURLGroups = [
           
             'http://a\r" \t\n<\'b:b@c\r\nd/e?f': {
               protocol: 'http:',
-              auth: 'a" <\'b:b',                                   // URL removes the tabs and new lines
+              auth: 'a%22%20%3C\'b:b',                            // URL removes the tabs and new lines
               host: 'cd',
               hostname: 'cd',
               search: '?f',
@@ -818,6 +839,164 @@ export const TSURLGroups = [
             t.expect3(h('https://xn--99999999.com/')).is('https://xn--99999999.com/') ;         // truncated integer
             t.expect4(h('https://www.xn--a_b.xn--mnchen-3ya.de/')).is('https://www.xn--a_b.münchen.de/') ; // only the bad label is kept
             t.expect5(TSURL.url('https://xn--a_b.com/')?.href).is('https://xn--a_b.com/') ;
+        }) ;
+    }),
+    TSTest.group("TSURL — normalization", async (group) => {
+        group.unary('removesDotSegments option', async (t) => {
+            const u = (s:string, o?:any) => TSURL.url(s, { removesDotSegments:true, ...o })?.href ;
+            t.expect0(TSURL.url('https://a.com/a/./b/../c')?.href).is('https://a.com/a/./b/../c') ; // kept by default
+            t.expect1(u('https://a.com/a/./b/../c')).is('https://a.com/a/c') ;
+            t.expect2(u('https://a.com/a/%2e/b/%2E%2e/c/.%2E/d')).is('https://a.com/a/d') ;
+            t.expect3(u('https://a.com/../../x')).is('https://a.com/x') ;      // going above the root stays at the root
+            t.expect4(u('https://a.com/a/b/..')).is('https://a.com/a/') ;
+            t.expect5(u('https://a.com/a/.')).is('https://a.com/a/') ;
+            t.expect6(u('https://a.com/a/..?x=/../#/./')).is('https://a.com/?x=/../#/./') ; // only the path
+            t.expect7(u('https://a.com/a/.../b')).is('https://a.com/a/.../b') ;
+            t.expect8(u('https://a.com/a//../b')).is('https://a.com/a/b') ;
+            t.expect9(TSURL.compose('https://a.com/a/b/', '../c', { removesDotSegments:true })?.href).is('https://a.com/a/c') ;
+            t.expectA(u('foo://a.com/a/../b', { acceptedProtocols:['foo:'] })).is('foo://a.com/b') ;
+            const sources = ['https://a.com/a/./b/../c', 'https://a.com/%2e%2E/x/%2e', 'https://a.com/a/b/c/../../d/./e/..', 
+                             'https://a.com/./', 'https://a.com/..', 'http://a.com/a/../../b/./c/'] ;
+            t.expectB(sources.filter(s => u(s) !== new URL(s).href)).is([]) ;
+        }) ;
+
+        group.unary('an empty query is kept', async (t) => {
+            t.expect0(TSURL.url('https://a.com/x?')?.href).is('https://a.com/x?') ;
+            t.expect1(TSURL.url('https://a.com/x?')?.search).is('?') ;
+            t.expect2(TSURL.url('https://a.com/x?#')?.href).is('https://a.com/x?#') ;
+            t.expect3(TSURL.url('https://a.com?')?.href).is(new URL('https://a.com?').href) ;
+            t.expect4(TSURL.url('https://a.com/x?', { refusesParameters:true })).notnull() ;  // a lone '?' is not a parameter
+            t.expect5(TSURL.url('https://a.com/x?a', { refusesParameters:true })).null() ;
+            t.expect6(TSURL.from(new URL('https://a.com/x?'))?.href).is('https://a.com/x?') ;
+            t.expect7(TSURL.url('https://a.com/x?')?.searchParams.size).is(0) ;
+        }) ;
+
+        group.unary('$normalizeurl()', async (t) => {
+            t.expect0($normalizeurl('HTTPS://User:P%61ss@A.com:443/a/./b/../%7ec?#')).is('https://User:Pass@a.com/a/~c?#') ;
+            t.expect1($normalizeurl(new URL('HTTPS://User:P%61ss@A.com:443/a/./b/../%7ec?#'))).is('https://User:Pass@a.com/a/~c?#') ;
+            t.expect2($normalizeurl(TSURL.url('HTTPS://User:P%61ss@A.com:443/a/./b/../%7ec?#'))).is('https://User:Pass@a.com/a/~c?#') ;
+            t.expect3($normalizeurl('https://a.com')).is('https://a.com/') ;
+            t.expect4($normalizeurl('https://a.com/a^b|c{d}[e]')).is('https://a.com/a%5Eb%7Cc%7Bd%7D%5Be%5D') ;
+            t.expect5($normalizeurl('https://a.com/%c3%a9?q=%3f%7e#%2fx')).is('https://a.com/%C3%A9?q=%3F~#%2Fx') ;
+            t.expect6($normalizeurl('https://[0:0:0:0:0:0:0:1]:08080/')).is('https://[::1]:8080/') ;
+            t.expect7($normalizeurl('Foo://Host/a/../b')).is('foo://host/b') ;         // the protocol of a string is accepted
+            t.expect8($normalizeurl('not an url')).null() ;
+            t.expect9($normalizeurl(null)).null() ;
+            t.expectA($normalizeurl(new URL('mailto:A@b.com'))).is('mailto:A@b.com') ;   // an opaque path stays as it is
+            t.expectB($normalizeurl('file:///etc/x')).is('file://localhost/etc/x') ;
+            t.expectC($normalizeurl(new URL('file:///etc/x'))).is('file://localhost/etc/x') ;
+            t.expectD($normalizeurl('https://a.com/x#')).is('https://a.com/x#') ;
+            t.expectE($normalizeurl(new URL('https://a.com/x#'))).is('https://a.com/x#') ;
+            t.expectF($normalizeurl(new URL('https://u:@a.com/'))).is('https://u@a.com/') ;
+            t.expectG($normalizeurl('https://u:@a.com/')).is('https://u@a.com/') ;
+            t.expectH($normalizeurl('https://:p@a.com/')).is('https://:p@a.com/') ;
+            t.expectI($normalizeurl(new URL('https://:p@a.com/'))).is('https://:p@a.com/') ;
+        }) ;
+
+        group.unary('$sameurl(), isSame() and normalizedHref()', async (t) => {
+            const same = [
+                ['HTTPS://A.COM/x', 'https://a.com/x'], ['https://a.com:443/x', 'https://a.com/x'], ['http://a.com:80', 'http://a.com/'],
+                ['https://a.com/%7euser', 'https://a.com/~user'], ['https://a.com/a%2fb', 'https://a.com/a%2Fb'],
+                ['https://a.com/a^b', 'https://a.com/a%5Eb'], ['https://a.com/a|b', 'https://a.com/a%7Cb'],
+                ['https://a.com/a/./b/../c', 'https://a.com/a/c'], ['https://a.com/a/%2E%2e/c', 'https://a.com/c'],
+                ['https://café.fr/été', 'https://xn--caf-dma.fr/%C3%A9t%C3%A9'], ['https://[0:0:0:0:0:0:0:1]/', 'https://[::1]/'],
+                ['https://user:p%61ss@a.com/', 'https://user:pass@a.com/'], ['https://user:@a.com/', 'https://user@a.com/'],
+                ['file:///etc/x', 'file://localhost/etc/x'], ['https://a.com/?q=%7e#%41', 'https://a.com/?q=~#A'],
+                ['https://a.com/x?', 'https://a.com/x?'], ['ws://a.com:80/', 'ws://a.com/'],
+            ] ;
+            const different = [
+                ['https://a.com/x', 'https://a.com/x/'], ['https://a.com/x?', 'https://a.com/x'], ['https://a.com/x#', 'https://a.com/x'],
+                ['https://a.com/a%2Fb', 'https://a.com/a/b'], ['http://a.com/', 'https://a.com/'], ['https://a.com:8443/', 'https://a.com/'],
+                ['https://a.com/?a=1&b=2', 'https://a.com/?b=2&a=1'], ['https://a.com/X', 'https://a.com/x'],
+                ['https://a.com/?q=a+b', 'https://a.com/?q=a%20b'], ['https://u@a.com/', 'https://a.com/'], ['https://a.com/#a', 'https://a.com/#b'],
+            ] ;
+            const errors = [..._sameURLErrors(same, true), ..._sameURLErrors(different, false)] ;
+            t.expect0(errors).is([]) ;
+            t.expect1($sameurl('not an url', 'not an url')).true() ;     // an invalid string is compared as it is
+            t.expect2($sameurl('not an url', 'https://a.com/')).false() ;
+            t.expect3($sameurl(null, null)).false() ;
+            t.expect4($sameurl(undefined, 'https://a.com/')).false() ;
+            t.expect5(new URL('https://a.com/').isSame(null)).false() ;
+            // isEqual() and compare() still compare the hrefs
+            t.expect6(TSURL.url('https://a.com:443/')!.isEqual(TSURL.url('https://a.com/'))).false() ;
+            t.expect7(TSURL.url('https://a.com:443/')!.isSame(TSURL.url('https://a.com/'))).true() ;
+            t.expect8(TSURL.url('https://a.com:443/')!.compare(TSURL.url('https://a.com/'))).is(Descending) ;
+            // the URL methods are not enumerable
+            t.expect9(Object.keys(URL.prototype).filter(k => k === 'isSame' || k === 'normalizedHref')).is([]) ;
+            t.expectA(new URL('https://A.com:443/a/../b').normalizedHref()).is('https://a.com/b') ;
+        }) ;
+    }),
+    TSTest.group("TSURL.from() (1.8.14)", async (group) => {
+        // a source which is not an URL (from JavaScript) used to throw a TypeError
+        group.unary('a source which is not an URL is refused', async (t) => {
+            const sources:any[] = [null, undefined, 'https://a.com/', 42, {}, Symbol('x')] ;
+            t.expect0(sources.map(s => TSURL.from(s as any))).is([null, null, null, null, null, null]) ;
+            const errors = sources.filter(s => {
+                try { TSURL.from(s as any, { throwsError:true }) ; return true ; }
+                catch (e:any) { return !(e instanceof TSError) || !/not an URL/.test(e.message) ; }
+            }) ;
+            t.expect1(errors.length).is(0) ;
+            t.expect2(() => TSURL.from(null as any, { throwsError:true })).throws(/not an URL/) ;
+            t.expect3(() => TSURL.from('https://a.com/' as any, { throwsError:true })).throws((e:any) => e instanceof TSError) ;
+        }) ;
+
+        // without options, the default options are computed from the source (its own non standard protocol is
+        // accepted). With options, the same rules as TSURL.url() on the href are applied (the source protocol is not added)
+        group.unary('the protocol of the source is accepted only without options', async (t) => {
+            t.expect0(TSURL.from(new URL('foo://a.com/'))?.href).is('foo://a.com/') ;
+            t.expect1(() => TSURL.from(new URL('foo://a.com/'), { throwsError:true })).throws((e:any) => e instanceof TSError && /bad protocol/.test(e.message)) ;
+            t.expect2(TSURL.from(new URL('foo://a.com/'), { acceptedProtocols:['foo:'] })?.href).is('foo://a.com/') ;
+            t.expect3(TSURL.from(new URL('foo://a.com/'), { acceptedProtocols:['bar:'] })).null() ;
+            t.expect4(TSURL.from(new URL('https://a.com/?a=1'))?.href).is('https://a.com/?a=1') ;
+            t.expect5(TSURL.from(new URL('https://a.com/?a=1'), { refusesParameters:true })).null() ;
+        }) ;
+
+        // an URL and its string give the same result (eg. for $isurl() and the url fields of TSParser)
+        group.unary('an URL and its string give the same result with options', async (t) => {
+            const pairs:[string, TSURLParseOptions][] = [
+                ['foo://a.com/', {}],
+                ['foo://a.com/', { acceptedProtocols:['foo:'] }],
+                ['foo://a.com/', { acceptedProtocols:['bar:'] }],
+                ['https://a.com/x', {}],
+                ['https://a.com/x?y=1', { refusesParameters:true }],
+                ['https://a.com/x?y=1', { refusesParameters:false }],
+                ['https://a.com/a/../b', { removesDotSegments:true }],
+                ['foo://a.com/a/../b', { removesDotSegments:true, acceptedProtocols:['foo'] }],
+            ] ;
+            const diffs = pairs.filter(([s, o]) => TSURL.from(new URL(s), o)?.href !== TSURL.url(new URL(s).href, o)?.href) ;
+            t.expect0(diffs).is([]) ;
+            t.expect1(pairs.map(([s, o]) => TSURL.from(new URL(s), o)?.href ?? null)).is([
+                null, 'foo://a.com/', null, 'https://a.com/x', null, 'https://a.com/x?y=1', 'https://a.com/b', 'foo://a.com/b'
+            ]) ;
+            t.expect2($isurl(new URL('foo://a.com/'), { acceptedProtocols:['bar:'] })).false() ;
+            t.expect3($isurl('foo://a.com/', { acceptedProtocols:['bar:'] })).false() ;
+            t.expect4($isurl(new URL('foo://a.com/'), { acceptedProtocols:['foo:'] })).true() ;
+            const refusing = TSParser.define({ u:{ _type:'url', _options:{ acceptedProtocols:['bar:'] } } })! ;
+            t.expect5([refusing.validate({ u:new URL('foo://a.com/') }), refusing.validate({ u:'foo://a.com/' })]).is([false, false]) ;
+            const accepting = TSParser.define({ u:{ _type:'url', _options:{ acceptedProtocols:['foo:'] } } })! ;
+            t.expect6([accepting.validate({ u:new URL('foo://a.com/') }), accepting.validate({ u:'foo://a.com/' })]).is([true, true]) ;
+        }) ;
+
+        group.unary("the caller's options are not modified and the refusals remain", async (t) => {
+            const options = { throwsError:true, acceptedProtocols:['bar:'] } ;
+            t.expect0(() => TSURL.from(new URL('foo://a.com/'), options)).throws(/bad protocol/) ;
+            t.expect1(options).is({ throwsError:true, acceptedProtocols:['bar:'] }) ;
+            t.expect2(TSURL.from(new URL('mailto:a@b.com'))).null() ;
+            t.expect3(TSURL.from(new URL('mailto:a@b.com'), { removesDotSegments:true })).null() ;
+            // with options, the same refusal as TSURL.url() on the href
+            t.expect4(() => TSURL.from(new URL('mailto:a@b.com'), { throwsError:true })).throws(/bad protocol/) ;
+            t.expect5(() => TSURL.from(new URL('mailto:a@b.com'), { throwsError:true, acceptedProtocols:['mailto:'] })).throws(/unable to find \/\/ before hostname/) ;
+        }) ;
+        group.unary('TSURL.AutoEscapeChars is frozen and holds unique characters (1.8.14)', async (t) => {
+            const chars = TSURL.AutoEscapeChars ;
+            t.expect0(Object.isFrozen(chars)).true() ;
+            t.expect1(new Set(chars).size).is(chars.length) ;                  // the duplicated '`' was removed
+            t.expect2(chars.filter(c => c === '`').length).is(1) ;
+            t.expect3(() => { (chars as any).push('x') ; }).toThrow((e:any) => e instanceof TypeError) ;
+            t.expect4(() => { (chars as any)[0] = 'x' ; }).toThrow((e:any) => e instanceof TypeError) ;
+            t.expect5(chars[0]).is('{') ;
+            t.expect6(chars.every(c => TSURL.AutoEscapeCharSet.has(c) && TSURL.EndhostCharSet.has(c))).true() ;
+            t.expect7(TSURL.AutoEscapeCharSet.size).is(chars.length) ;
         }) ;
     }),
 ] ;

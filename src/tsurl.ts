@@ -1,13 +1,14 @@
 import { Ascending, Comparison, Descending, Nullable, Same, url } from "./types";
-import { $defined, $isipv4, $isipv6, $isstring, $ok, $value } from "./commons";
-import { $ftrim } from "./strings";
+import { $isipv4, $isipv6 } from "./commons";
+import { $defined, $ftrim, $isstring, $ok, $value, __isURL } from "./core";
 import { TSError } from "./tserrors";
 import { TSClone, TSObject } from "./tsobject";
+import { $declareMethods, $freeze } from "./object";
 
 /**
- * Since this class is inpired from the node-url package by defunctzombie
+ * Since this class is inspired by the node-url package by defunctzombie
  * (https://github.com/defunctzombie/node-url.git),
- * here is the copyright notice included in the url.js original file :
+ * here is the copyright notice included in the original url.js file:
  * 
  * Permission is hereby granted, free of charge, to any person obtaining a
  * copy of this software and associated documentation files (the
@@ -29,24 +30,34 @@ import { TSClone, TSObject } from "./tsobject";
  * USE OR OTHER DEALINGS IN THE SOFTWARE.
  * 
  * 
- * For now, TSURL class:
- * - does not handle non ASCII domains (no use of punycode).
- * - it calculates href and searchParams only if needed
- * - makes hostname validation
- * - does not provide user and password
+ * For now, the TSURL class:
+ * - converts an internationalized (non ASCII) hostname to its ASCII punycode form, like the URL class
+ *   (eg. 'münchen.de' gives 'xn--mnchen-3ya.de'), utf8Href giving it back in Unicode,
+ * - calculates href and searchParams only when they are needed,
+ * - validates the hostname,
+ * - keeps the user info ('user:password') percent-encoded as written in the url, like the URL class
+ *   (only the characters the URL class encodes are encoded): it is given by the auth getter,
+ *   there are no separate user and password getters.
  */
 export interface TSURLParseOptions {
     acceptedProtocols?:string[] | null ;
     refusesParameters?:boolean | null ;
     throwsError?:boolean | null ;
+    // removes the '.' and '..' segments of the path (RFC 3986 §5.2.4), like the URL class does. Default is false:
+    // they are kept. Unlike the URL class, the default port of the protocol is always kept (eg. 'https://a.com:443/')
+    removesDotSegments?:boolean | null ;
 }
+
+// an url given as a TSURL, an URL or a string, for $normalizeurl(), $sameurl() and the isSame() methods
+export type TSURLSource = string | URL | TSURL ;
 
 export class TSURL implements TSObject, TSClone<TSURL> {
     public static readonly HostMaxLength = 255 ;
-    public static readonly AutoEscapeChars = ['{', '}', '|', '\\', '^', '`', "'", '<', '>', '"', '`', ' ', '\r', '\n', '\t'] ;
-    public static readonly StandardURLProtocols = new Set(['http:', 'https:', 'file:', 'ftp:', 'ws:', 'wss:']) ;
-    public static readonly AutoEscapeCharSet = new Set(TSURL.AutoEscapeChars) ;
-    public static readonly EndhostCharSet = new Set(['%', '/', '?', ';', '#', ...TSURL.AutoEscapeChars]) ;
+    // frozen: only read to build the sets below
+    public static readonly AutoEscapeChars:ReadonlyArray<string> = $freeze(['{', '}', '|', '\\', '^', '`', "'", '<', '>', '"', ' ', '\r', '\n', '\t']) ;
+    public static readonly StandardURLProtocols:ReadonlySet<string> = new Set(['http:', 'https:', 'file:', 'ftp:', 'ws:', 'wss:']) ;
+    public static readonly AutoEscapeCharSet:ReadonlySet<string> = new Set(TSURL.AutoEscapeChars) ;
+    public static readonly EndhostCharSet:ReadonlySet<string> = new Set(['%', '/', '?', ';', '#', ...TSURL.AutoEscapeChars]) ;
 
     private readonly _auth:string ;
     private readonly _hash:string ;
@@ -63,14 +74,21 @@ export class TSURL implements TSObject, TSClone<TSURL> {
     private _href:url | undefined = undefined ; // idem
 
     public static from(source:URL, options?:Nullable<TSURLParseOptions>):TSURL | null {
+        // a source which is not an URL (possible from JavaScript) is refused (it used to throw a TypeError)
+        if (!__isURL(source)) { return _urlError($value(options, {}), 'TSURL.from(): source is not an URL') ; }
+        // without options, the default ones are computed from the source: its own non standard protocol is
+        // accepted and parameters are refused if it has none. With options, the same rules as TSURL.url() on
+        // the href are applied (the given options are used as they are, the protocol of the source is accepted
+        // only if it is a standard one or if it is listed in acceptedProtocols), so that an URL and its string
+        // give the same result (eg. for $isurl() or TSParser url fields). The caller's options are never modified
         if (!$ok(options)) {
-            options = {} ;
+            const opts:TSURLParseOptions = {} ;
             const protocol = source.protocol.toLowerCase() ;
-            const w3c = TSURL.StandardURLProtocols.has(source.protocol.toLowerCase()) ;
-            if (!w3c && protocol.length) { options.acceptedProtocols = [protocol] ; }
-            if (!source.search.length) { options.refusesParameters = true ; }
+            if (protocol.length && !TSURL.StandardURLProtocols.has(protocol)) { opts.acceptedProtocols = [protocol] ; }
+            if (!source.search.length) { opts.refusesParameters = true ; }
+            options = opts ;
         }
-        return TSURL.url(source.href, options!)
+        return TSURL.url(source.href, options) ;
     }
 
     // the path is always a path of the origin: an absolute URL ('https://host/x') or a path starting with '//'
@@ -104,10 +122,12 @@ export class TSURL implements TSObject, TSClone<TSURL> {
 
         const [rawPath, rawSearch, rawHash] = _splitPath(host.path + url.slice(hostEnd)) ;
         // each part is escaped with its own set of characters, like the native URL class does
-        const path = _escapedURLPart(rawPath, __pathEscapes) ;
+        let path = _escapedURLPart(rawPath, __pathEscapes) ;
+        if (opts.removesDotSegments) { path = _removedDotSegments(path) ; }
         const search = _escapedURLPart(rawSearch, w3c ? __specialQueryEscapes : __queryEscapes) ;
         const hash = _escapedURLPart(rawHash, __fragmentEscapes) ;
-        if (search.length > 0 && !!opts.refusesParameters) { return _urlError(opts, `TSURL: unexpected parameters in url '${url}'`) ; }
+        // an empty query (a lone '?') is not a parameter
+        if (search.length > 1 && !!opts.refusesParameters) { return _urlError(opts, `TSURL: unexpected parameters in url '${url}'`) ; }
 
         return new TSURL(protocol, host.hostname, host.port, path, hash, auth, search, host.ipv6, w3c, aps) ;
     }
@@ -204,6 +224,18 @@ export class TSURL implements TSObject, TSClone<TSURL> {
         return hint === 'number' ? Number.NaN : this.href ;
     }
 
+    /**
+     * The normalized href (see $normalizeurl()): two urls with the same normalized href designate the
+     * same resource (eg. 'HTTPS://A.com:443/a/./b/../%7Ec' and 'https://a.com/a/~c')
+     */
+    public normalizedHref():string { return _normalizedTSURL(this) ; }
+
+    /**
+     * true if the other url (a TSURL, an URL or a string) has the same normalized href, see $sameurl().
+     * isEqual() and compare() compare the hrefs, which are not normalized.
+     */
+    public isSame(other:Nullable<TSURLSource>):boolean { return $sameurl(this, other) ; }
+
     // ============ TSObject conformance ==================
     public isEqual(other:any):boolean {
         return this === other || (other instanceof TSURL && this.href === other.href) ;
@@ -233,12 +265,7 @@ export class TSURL implements TSObject, TSClone<TSURL> {
 
     // the encoded auth part (with its '@') and the path, search and hash part of the href
     private _hrefParts():[string, string] {
-        let auth = this._auth ;
-        if (auth.length) {
-            auth = encodeURIComponent(auth) ;
-            auth = auth.replace(/%3A/i, ':');
-            auth += '@';
-        }
+        const auth = this._auth.length ? this._auth + '@' : '' ;
 
         let hash = this._hash ; 
         if (hash.length && !hash.startsWith('#')) { hash = '#' + hash ; }
@@ -351,12 +378,21 @@ function _urlError(opts:TSURLParseOptions, message:string):null {
 }
 
 // the authentication part of an url which hostname starts at position p (eg. 'user:pwd' in
-// 'http://user:pwd@host/'), and the real hostname start position
+// 'http://user:pwd@host/'), and the real hostname start position. Like URL.username and URL.password,
+// the user and the password are kept as written in the url, except the characters of the userinfo
+// percent-encode set which are encoded (the %XX sequences are kept, even invalid ones). The separator
+// is the first ':' and, like URL, an empty password is dropped ('u:@h' gives 'u', ':@h' gives '')
 function _parseAuth(url:string, p:number):[string, number] {
     let end = p ;
     while (end < url.length && url[end] !== '?' && url[end] !== '#' && url[end] !== '/') { end++ ; }
     const atpos = url.slice(p, end).lastIndexOf('@') ;
-    return atpos >= 0 ? [decodeURIComponent(url.slice(p, p+atpos)), p + atpos + 1] : ['', p] ;
+    if (atpos < 0) { return ['', p] ; }
+    const userinfo = url.slice(p, p+atpos) ;
+    const colon = userinfo.indexOf(':') ;
+    if (colon < 0) { return [_escapedURLPart(userinfo, __userinfoEscapes), p + atpos + 1] ; }
+    const user = _escapedURLPart(userinfo.slice(0, colon), __userinfoEscapes) ;
+    const password = _escapedURLPart(userinfo.slice(colon + 1), __userinfoEscapes) ;
+    return [password.length ? user + ':' + password : user, p + atpos + 1] ;
 }
 
 interface URLHost {
@@ -376,6 +412,9 @@ function _parseHost(s:string):URLHost|string {
     }
     if (!_checkPotentialIPV4HostName(hostname)) { return 'bad ipv4 hostname' ; }
     const [validHostname, path] = _validateHostName(hostname) ;
+    // a hostname which starts with an invalid character (eg. 'https://[.com/') used to give an empty hostname
+    // and an href which could not be parsed again ('https:///[.com/')
+    if (!validHostname.length) { return 'bad hostname' ; }
     return { hostname:validHostname, port:port, ipv6:false, path:path } ;
 }
 
@@ -383,14 +422,15 @@ function _parseHost(s:string):URLHost|string {
 // Each part used to be escaped with the same set of characters (TSURL.AutoEscapeChars), so some
 // characters were escaped while URL does not escape them (like ' | ^ in a path), and conversely.
 // The C0 controls, DEL and the non-ASCII characters are always escaped.
-const __fragmentEscapes = new Set([' ', '"', '<', '>', '`']) ;
-const __queryEscapes = new Set([' ', '"', '#', '<', '>']) ;
-const __specialQueryEscapes = new Set([...__queryEscapes, "'"]) ;   // query of the standard protocols (http:, https:, file:...)
+const __fragmentEscapes:ReadonlySet<string> = new Set([' ', '"', '<', '>', '`']) ;
+const __queryEscapes:ReadonlySet<string> = new Set([' ', '"', '#', '<', '>']) ;
+const __specialQueryEscapes:ReadonlySet<string> = new Set([...__queryEscapes, "'"]) ;   // query of the standard protocols (http:, https:, file:...)
 // '^' was added to the path set by the standard in 2024 (Chrome and Firefox did already escape it, Node 24 does not yet)
-const __pathEscapes = new Set([...__queryEscapes, '?', '^', '`', '{', '}']) ;
+const __pathEscapes:ReadonlySet<string> = new Set([...__queryEscapes, '?', '^', '`', '{', '}']) ;
 const __pathSetterEscapes = __pathEscapes ;                          // '?' and '#' must be escaped by the pathname setter
+const __userinfoEscapes:ReadonlySet<string> = new Set([...__pathEscapes, '/', ':', ';', '=', '@', '[', '\\', ']', '|']) ;
 
-function _escapedURLPart(s:string, escapes:Set<string>):string {
+function _escapedURLPart(s:string, escapes:ReadonlySet<string>):string {
     let ret = '' ;
     for (const c of s) {
         const code = c.codePointAt(0)! ;
@@ -408,7 +448,8 @@ function _encodedNonASCIIChar(c:string):string {
     catch { return '%EF%BF%BD' ; }
 }
 
-// splits a path in its pathname, search and hash parts. An empty pathname gives '/' and a lone '?' an empty search
+// splits a path in its pathname, search and hash parts. An empty pathname gives '/'. Like the URL class,
+// a lone '?' (an empty query) is kept in the href (it used to be dropped)
 function _splitPath(path:string):[string, string, string] {
     let hash = '' ;
     const hashIndex = path.indexOf('#') ;
@@ -419,10 +460,165 @@ function _splitPath(path:string):[string, string, string] {
     let search = '' ;
     const qmIndex = path.indexOf('?') ;
     if (qmIndex >= 0) {
-        search = qmIndex + 1 < path.length ? path.slice(qmIndex) : '' ;
+        search = path.slice(qmIndex) ;
         path = path.slice(0, qmIndex) ;
     }
     return [path.length ? path : '/', search, hash] ;
+}
+
+// ====================== normalization functions ===============================
+
+/**
+ * The normalized href of an url, used to know if two urls designate the same resource.
+ * It's the syntax-based normalization of RFC 3986 (§6.2.2) with the default port removal of §6.2.3:
+ * - the protocol and the hostname are in lowercase (the hostname in its ASCII form), an IPv6 address
+ *   is compressed and an empty 'file:' hostname is 'localhost',
+ * - the default port of the protocol is removed and an empty path gives '/',
+ * - the percent-encoded unreserved characters (letters, digits, '-', '.', '_' and '~') are decoded,
+ *   the other percent-encodings are in uppercase,
+ * - the characters that RFC 3986 does not accept in a part (like ^ | { } [ ] in a path) are percent-encoded,
+ *   so that the differences between the URL classes of the engines (eg. '^' in a path) disappear,
+ * - the '.' and '..' segments of the path are removed (also when their dots are percent-encoded),
+ * - the query and the fragment are kept, even when they are empty (a lone '?' or '#').
+ * An URL object is read as it is (it is not converted to a TSURL). A string is parsed as a TSURL, 
+ * with its own protocol accepted. Returns null if the string is not a valid url.
+ */
+export function $normalizeurl(source:Nullable<TSURLSource>):string|null {
+    if (source instanceof TSURL) { return _normalizedTSURL(source) ; }
+    if (__isURL(source)) { return _normalizedURL(source) ; }
+    if (!$isstring(source)) { return null ; }
+    const protocol = _findProtocol(_normalizeURLString(source)) ;
+    const u = TSURL.url(source, $ok(protocol) ? { acceptedProtocols:[protocol!] } : null) ;
+    return $ok(u) ? _normalizedTSURL(u!) : null ;
+}
+
+/**
+ * true if both urls (TSURL, URL or string) designate the same resource, ie. if they have the same
+ * normalized href (see $normalizeurl()). A string which is not a valid url is compared as it is.
+ */
+export function $sameurl(a:Nullable<TSURLSource>, b:Nullable<TSURLSource>):boolean {
+    const na = _normalizedOrString(a) ;
+    return $ok(na) && na === _normalizedOrString(b) ;
+}
+
+function _normalizedOrString(u:Nullable<TSURLSource>):string|null {
+    const n = $normalizeurl(u) ;
+    if ($ok(n)) { return n ; }
+    return $isstring(u) ? u as string : null ;
+}
+
+interface URLComponents {
+    protocol:string ;
+    user:string ;       // percent-encoded, like URL.username
+    password:string ;   // percent-encoded, like URL.password
+    hostname:string ;
+    port:string ;
+    pathname:string ;
+    search:string ;     // with its '?', a lone '?' for an empty query
+    hash:string ;       // with its '#', a lone '#' for an empty fragment
+}
+
+function _normalizedTSURL(u:TSURL):string {
+    const auth = u.auth ;
+    const colon = auth.indexOf(':') ;
+    let search = u.search ;
+    if (search.length && !search.startsWith('?')) { search = '?' + search ; }
+    let hash = u.hash ;
+    if (hash.length && !hash.startsWith('#')) { hash = '#' + hash ; }
+    return _normalizedHref({
+        protocol:u.protocol, 
+        user:colon < 0 ? auth : auth.slice(0, colon), 
+        password:colon < 0 ? '' : auth.slice(colon + 1),
+        hostname:u.hostname, port:u.port, pathname:u.pathname, search:search, hash:hash
+    }) ;
+}
+
+// the URL class gives an empty search (or hash) for an empty query (or fragment): they are found in the href
+function _normalizedURL(u:URL):string {
+    const href = u.href ;
+    if (!href.startsWith(u.protocol + '//')) { return href ; } // an opaque path (eg. 'mailto:a@b.com'): nothing to normalize
+    const hashIndex = href.indexOf('#') ;
+    const beforeHash = hashIndex < 0 ? href : href.slice(0, hashIndex) ;
+    return _normalizedHref({
+        protocol:u.protocol, user:u.username, password:u.password,
+        hostname:u.hostname, port:u.port, pathname:u.pathname,
+        search:u.search.length || !beforeHash.endsWith('?') ? u.search : '?',
+        hash:u.hash.length || hashIndex < 0 ? u.hash : '#'
+    }) ;
+}
+
+const __defaultPorts = new Map([['http:', '80'], ['https:', '443'], ['ws:', '80'], ['wss:', '443'], ['ftp:', '21']]) ;
+
+function _normalizedHref(c:URLComponents):string {
+    const protocol = c.protocol.toLowerCase() ;
+    let userinfo = _normalizedPart(c.user, __userinfoEscapes) ;
+    if (c.password.length) { userinfo += ':' + _normalizedPart(c.password, __userinfoEscapes) ; }
+    if (userinfo.length) { userinfo += '@' ; }
+    let port = c.port.replace(/^0+(?=\d)/, '') ;
+    if (__defaultPorts.get(protocol) === port) { port = '' ; }
+    if (port.length) { port = ':' + port ; }
+    const path = _removedDotSegments(_normalizedPart(c.pathname.length ? c.pathname : '/', __normalizedPathEscapes)) ;
+    const search = c.search.length ? '?' + _normalizedPart(c.search.slice(1), __normalizedQueryEscapes) : '' ;
+    const hash = c.hash.length ? '#' + _normalizedPart(c.hash.slice(1), __normalizedQueryEscapes) : '' ;
+    return protocol + '//' + userinfo + _normalizedHostname(c.hostname, protocol) + port + path + search + hash ;
+}
+
+function _normalizedHostname(hostname:string, protocol:string):string {
+    let h = hostname.toLowerCase() ;
+    if (h.startsWith('[') && h.endsWith(']')) { h = h.slice(1, -1) ; }
+    if (h.includes(':')) { // an IPv6 address, compressed by the URL class
+        try { return new URL(`http://[${h}]/`).hostname ; }
+        catch { return `[${h}]` ; }
+    }
+    return !h.length && protocol === 'file:' ? 'localhost' : h ;
+}
+
+// the characters which RFC 3986 does not accept unencoded in a query or a fragment, and in a path
+const __normalizedQueryEscapes:ReadonlySet<string> = new Set([' ', '"', '#', '<', '>', '[', '\\', ']', '^', '`', '{', '|', '}']) ;
+const __normalizedPathEscapes:ReadonlySet<string> = new Set([...__normalizedQueryEscapes, '?']) ;
+const __unreservedRegex = /^[A-Za-z0-9._~-]$/ ;
+
+function _normalizedPart(s:string, escapes:ReadonlySet<string>):string {
+    return _escapedURLPart(s, escapes).replaceAll(/%([0-9A-Fa-f]{2})/g, (_, hex:string) => {
+        const c = String.fromCodePoint(Number.parseInt(hex, 16)) ;
+        return __unreservedRegex.test(c) ? c : '%' + hex.toUpperCase() ;
+    }) ;
+}
+
+const __singleDotSegments:ReadonlySet<string> = new Set(['.', '%2e']) ;
+const __doubleDotSegments:ReadonlySet<string> = new Set(['..', '.%2e', '%2e.', '%2e%2e']) ;
+
+// RFC 3986 §5.2.4, as the URL class does: the '.' and '..' segments (also when their dots are percent-encoded)
+// are removed, a '..' removing the previous segment ('..' at the root stays at the root). A final dot segment
+// keeps the final '/' ('/a/b/..' gives '/a/')
+function _removedDotSegments(path:string):string {
+    const segments = path.split('/') ;
+    const last = segments.length - 1 ;
+    const ret:string[] = [] ;
+    for (let i = path.startsWith('/') ? 1 : 0 ; i <= last ; i++) {
+        const segment = segments[i].toLowerCase() ;
+        const double = __doubleDotSegments.has(segment) ;
+        if (double) { ret.pop() ; }
+        if (!double && !__singleDotSegments.has(segment)) { ret.push(segments[i]) ; }
+        else if (i === last) { ret.push('') ; }
+    }
+    return '/' + ret.join('/') ;
+}
+
+// ====================== URL extension ===============================
+
+declare global {
+    export interface URL {
+        normalizedHref: (this:URL) => string ;   // see $normalizeurl()
+        isSame:         (this:URL, other:Nullable<TSURLSource>) => boolean ;   // see $sameurl()
+    }
+}
+
+if (typeof URL === 'function') { // no URL class in some engines (eg. QuickJS)
+    $declareMethods(URL, {
+        normalizedHref: function(this:URL):string { return _normalizedURL(this) ; },
+        isSame: function(this:URL, other:Nullable<TSURLSource>):boolean { return $sameurl(this, other) ; }
+    }) ;
 }
 
 // ====================== UTF-8 href functions ===============================

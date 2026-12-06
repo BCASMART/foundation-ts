@@ -1,4 +1,5 @@
-import { $count, $hasproperties, $isarray, $isint, $isnumber, $isunsigned, $json, $ok, $toint, $tounsigned } from "./commons";
+import { $hasproperties, $json, $toint, $tounsigned } from "./commons";
+import { $count, $isarray, $isint, $isnumber, $isunsigned, $ok } from "./core";
 import { TSDate } from "./tsdate";
 import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
@@ -20,6 +21,13 @@ export function TSEmptyRange():TSRange { return new TSRange(0, 0) ; }
 export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Interval {
 	private _location:number = 0 ;
 	private _length:number = 0 ;
+
+    public static make(loc:number, len:number):TSRange | null
+    { return $israngeparams(loc, len) ? new TSRange(loc, len) : null ; }
+
+    public static fromArray(a:Nullable<number[]>):TSRange | null
+    { return $israngearray(a) ? new TSRange(a![0], a![1]) : null ; }
+
 
 	public constructor(range:TSRange) ;
     public constructor(array:number[]) ;
@@ -67,7 +75,10 @@ export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Inter
             }
             v = a.range ;
         }
-        if (!$ok(v) || !$isint(v!.location) || !$isunsigned(v!.length) || !$isint(v!.location + v!.length)) {
+        if (!$ok(v)) {
+            TSError.throw('TSRange.constructor(): bad argument', { arguments:args }) ;
+        }
+        if (!$isint(v!.location) || !$isunsigned(v!.length) || !$isint(v!.location + v!.length)) {
             TSError.throw('TSRange.constructor(): range or interval provided is too large', { arguments:args }) ;
         }
         this._location = v!.location ;
@@ -97,11 +108,6 @@ export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Inter
         else {
             TSError.throw('TSRange.constructor(): Bad parameters', { arguments:args }) ;
         }
-    }
-
-    public static make(loc:number, len:number):TSRange { return new TSRange(loc, len) ; }
-    public static fromArray(a:Nullable<number[]>):TSRange | null {
-        return $israngearray(a) ? new TSRange(a![0], a![1]) : null ;
     }
 
     public clone():TSRange { return new TSRange(this) ; }
@@ -142,29 +148,31 @@ export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Inter
 	public get range():this { return this }
 	public get hasSignificantRange():boolean { return this.isValid && !this.isEmpty ; }
 
-	public contains(other:TSRange|number):boolean {
-		if (!this.isValid || this.isEmpty) { return false ; }
+	public contains(other:Nullable<TSRange>|number):boolean {
+		if (!$ok(other) || !this.isValid || this.isEmpty) { return false ; }
 		if (other instanceof TSRange) {
 			return this.containsLocation(other.location) && (other.isEmpty || this.containsLocation(other.location+other.length-1)) ;
 		}
 		return this.containsLocation(other) ;
 	}
 
-	public intersects(other:TSRange):boolean {
-		return this.isValid && other.isValid && !this.isEmpty && !other.isEmpty && 
+	public intersects(other:Nullable<TSRange>):boolean {
+		return this.isValid && $ok(other) && other.isValid && !this.isEmpty && !other.isEmpty && 
 		(this.containsLocation(other.location) || other.containsLocation(this.location)) ;
 	}
 
-	public containedIn(other:TSRange) { return other.contains(this) ; }
+	public containedIn(other:Nullable<TSRange>) { return $ok(other) && other.contains(this) ; }
 
-	public unionRange(other:TSRange):TSRange {
+	public unionRange(other:Nullable<TSRange>):TSRange {
+        if (!$ok(other)) { return this.isValid ? new TSRange(this.location, this.length) : TSBadRange() ; }
 		if (!this.isValid || !other.isValid) { return TSBadRange() ; }
 		// empty ranges take part with their location, even when both are empty (it used to give [0, 0[)
 		const loc = Math.min(this.location, other.location) ;
 		return new TSRange(loc, Math.max(this.maxRange, other.maxRange) - loc) ;
 	}
 
-	public intersectionRange(other:TSRange):TSRange {
+	public intersectionRange(other:Nullable<TSRange>):TSRange {
+        if (!$ok(other)) { return this.isValid ? new TSRange(this.location, this.length) : TSBadRange() ; }
 		if (!this.isValid || !other.isValid) { return TSBadRange() ; }
 		// disjoint ranges have no intersection location: a bad range (it used to be the empty range [0,0[).
 		// Touching ranges give an empty range at their common location ([0,5[ ∩ [5,10[ = [5,5[)
@@ -173,7 +181,7 @@ export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Inter
 		return new TSRange(loc, Math.min(this.maxRange, other.maxRange) - loc) ;
 	}
 
-	public containsLocation(loc:number) : boolean { 
+	public containsLocation(loc:Nullable<number>) : boolean { 
 		if (!$isnumber(loc) || !this.isValid || this.isEmpty) { return false ; }
 		return loc >= this._location && loc < this.maxRange ;
 	}
@@ -181,8 +189,8 @@ export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Inter
 	// the ranges intersect or touch, or one of them is an empty range (a location) inside the other one:
 	// their intersection is not a bad range and their union has no gap
 	// (an empty range strictly inside the other one used to be not continuous with it)
-	public continuousWith(other:TSRange) : boolean {
-		return this.isValid && other.isValid && !(this.maxRange < other.location || other.maxRange < this.location) ;
+	public continuousWith(other:Nullable<TSRange>) : boolean {
+		return this.isValid && $ok(other) && other.isValid && !(this.maxRange < other.location || other.maxRange < this.location) ;
 	}
 
     // ============ TSLeafInspect conformance =============== 

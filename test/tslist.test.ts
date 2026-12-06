@@ -1,5 +1,6 @@
 import { $equal } from "../src/compare";
 import { TSList, TSListNode } from "../src/tslist";
+import { TSError } from "../src/tserrors";
 import { TSTest } from "../src/tstester";
 import { Ascending, Descending, Same } from "../src/types";
 
@@ -232,5 +233,139 @@ export const listGroups = TSTest.group("TSList doubly-linked list", async (group
         t.expect5([...l.clone()]).is([3, 1, 2]) ;
         const it = l[Symbol.iterator]() ;
         t.expect6(it[Symbol.iterator]()).is(it) ;
+    }) ;
+
+    // ---------- TSList — node ownership and options (1.8.14) ----------
+    const notInList = (e:any) => e instanceof TSError && e.message === 'TSList.removeNode(): the node does not belong to this list' ;
+    const notExisting = (e:any) => e instanceof TSError && e.message === 'TSList.insert(): Try to insert data before a non existing node' ;
+
+    group.unary("(1.8.14) insert() before a node of another list or a removed node throws, before a node of this list works", async(t) => {
+        const a = new TSList<number>([1, 2, 3]), b = new TSList<number>([7, 8, 9]) ;
+        t.expect0(() => a.insert(5, b.first!)).throws(notExisting) ;
+        t.expect1(() => a.insert(5, b.last!)).throws(notExisting) ;
+        const middle = a.first!.next! ;
+        a.removeNode(middle) ;
+        t.expect2(() => a.insert(5, middle)).throws(notExisting) ;
+        t.expect3(() => new TSList<number>().insert(1, b.first!)).throws((e:any) => e instanceof TSError && /in an empty list/.test(e.message)) ;
+        t.expect4([a.length, ...a]).is([2, 1, 3]) ;
+        t.expect5([b.length, ...b]).is([3, 7, 8, 9]) ;
+        const n = a.insert(2, a.last!) ;
+        t.expect6([a.length, ...a]).is([3, 1, 2, 3]) ;
+        t.expect7(n.list).is(a) ;
+        t.expect8(n.prev!.data * 10 + n.next!.data).is(13) ;
+        // 20 000 insertions before the last node of a 20 000 nodes list (it used to search the whole list each time)
+        const l = new TSList<number>() ;
+        for (let i = 0 ; i < 20000 ; i++) { l.add(i) ; }
+        for (let i = 0 ; i < 20000 ; i++) { l.insert(-1, l.last!) ; }
+        t.expect9(l.length).is(40000) ;
+        t.expectA(l.last!.data).is(19999) ;
+        t.expectB(l.last!.prev!.data).is(-1) ;
+    }) ;
+
+    group.unary("(1.8.14) removeNode() of a node which does not belong to the list throws and leaves the lists intact", async(t) => {
+        const a = new TSList<number>([1, 2, 3, 4]), b = new TSList<number>([7, 8, 9]) ;
+        t.expect0(() => a.removeNode(b.first!)).throws(notInList) ;
+        t.expect1(() => a.removeNode(b.first!.next!)).throws(notInList) ;
+        t.expect2(() => a.removeNode(b.last!)).throws(notInList) ;
+        const middle = a.first!.next! ;
+        a.removeNode(middle) ;
+        t.expect3(middle.list).null() ;
+        t.expect4(() => a.removeNode(middle)).throws(notInList) ;           // twice
+        t.expect5(() => a.removeNode(new TSListNode(2))).throws(notInList) ; // never inserted
+        t.expect6(() => a.removeNode(null as any)).throws(notInList) ;
+        t.expect7(() => a.removeNode(undefined as any)).throws(notInList) ;
+        t.expect8(() => a.removeNode({ data:3, next:null, prev:null } as any)).throws(notInList) ;
+        t.expect9([a.length, ...a]).is([3, 1, 3, 4]) ;
+        t.expectA(a.toArray()).is([1, 3, 4]) ;
+        t.expectB([b.length, ...b]).is([3, 7, 8, 9]) ;
+        t.expectC(a.first!.next!.prev).is(a.first) ;
+        t.expectD(a.last!.prev!.data).is(3) ;
+    }) ;
+
+    group.unary("(1.8.14) the counters and links stay right after many add(), insert() and removeNode()", async(t) => {
+        const l = new TSList<number>(), ref:number[] = [] ;
+        let seed = 12345 ;
+        const rnd = (n:number) => { seed = (seed * 1103515245 + 12345) % 2147483648 ; return seed % n ; } ;
+        for (let i = 0 ; i < 3000 ; i++) {
+            const op = rnd(3) ;
+            if (op === 0 || ref.length === 0) { l.add(i) ; ref.push(i) ; }
+            else {
+                const k = rnd(ref.length) ;
+                let node = l.first! ;
+                for (let j = 0 ; j < k ; j++) { node = node.next! ; }
+                if (op === 1) { l.insert(i, node) ; ref.splice(k, 0, i) ; }
+                else { l.removeNode(node) ; ref.splice(k, 1) ; }
+            }
+        }
+        t.expect0(l.length).is(ref.length) ;
+        t.expect1(l.toArray()).is(ref) ;
+        const back:number[] = [] ;
+        for (let node = l.last ; node ; node = node.prev) { back.unshift(node.data) ; }
+        t.expect2(back).is(ref) ;
+        let owned = true ;
+        for (let node = l.first ; node ; node = node.next) { owned = owned && node.list === l ; }
+        t.expect3(owned).true() ;
+    }) ;
+
+    group.unary("(1.8.14) clear() releases the nodes, the clone owns its nodes", async(t) => {
+        const l = new TSList<number>([1, 2, 3]) ;
+        const nodes = [l.first!, l.first!.next!, l.last!] ;
+        l.clear() ;
+        t.expect0(l.length).is(0) ;
+        t.expect1(nodes.map(n => [n.list, n.next, n.prev])).is([[null, null, null], [null, null, null], [null, null, null]]) ;
+        t.expect2(() => l.removeNode(nodes[1])).throws(notInList) ;
+        t.expect3(() => l.removeNode(nodes[0])).throws(notInList) ;
+        t.expect4(l.length).is(0) ;
+        l.add(4) ;
+        t.expect5([l.length, ...l]).is([1, 4]) ;
+
+        const o = new TSList<number>([1, 2, 3]), c = o.clone() ;
+        t.expect6(c.first!.list).is(c) ;
+        t.expect7(c.last!.list).is(c) ;
+        t.expect8(() => c.removeNode(o.first!)).throws(notInList) ;
+        t.expect9(() => c.insert(0, o.last!)).throws(notExisting) ;
+        t.expectA([c.length, ...c]).is([3, 1, 2, 3]) ;
+        t.expectB([o.length, ...o]).is([3, 1, 2, 3]) ;
+        c.removeNode(c.first!) ;
+        t.expectC([c.length, ...c, o.length, ...o]).is([2, 2, 3, 3, 1, 2, 3]) ;
+    }) ;
+
+    group.unary("(1.8.14) the list reference of the nodes is invisible in JSON, keys and comparisons", async(t) => {
+        const l = new TSList<any>([1, { v:2 }, 'x']) ;
+        t.expect0(JSON.stringify(l)).is('[1,{"v":2},"x"]') ;
+        t.expect1(l.first!.toJSON()).is(1) ;
+        t.expect2(JSON.stringify(l.first!.next)).is('{"v":2}') ;
+        t.expect3(Object.keys(l.first!).sort()).is(['data', 'next', 'prev']) ;
+        t.expect4(l.first!.isEqual(new TSListNode(1))).true() ;
+        t.expect5(l.first!.compare(new TSListNode(1))).is(Same) ;
+        t.expect6($equal(l, new TSList<any>([1, { v:2 }, 'x']))).true() ;
+        t.expect7(l.compare(l.clone())).is(Same) ;
+        t.expect8(l.toString()).is('(1,[object Object],x)') ;
+    }) ;
+
+    group.unary("(1.8.14) toString() never modifies the given options nor the default ones", async(t) => {
+        const l = new TSList<number>([1, 2, 3]) ;
+        const defaults = (TSList as any).__defaultTSListToStringOptions ;
+        t.expect0(l.toString()).is('(1,2,3)') ;
+        t.expect1(Object.keys(defaults)).is(['prefix', 'separator', 'suffix']) ;
+        t.expect2(Object.isFrozen(defaults)).true() ;
+        const opts = { prefix:'[', separator:'; ', suffix:']' } ;
+        t.expect3(l.toString(opts)).is('[1; 2; 3]') ;
+        t.expect4(opts).is({ prefix:'[', separator:'; ', suffix:']' }) ;
+        t.expect5('printer' in opts).false() ;
+        t.expect6(l.toString({ separator:',', printer:d => d === 2 ? null : `<${d}>` })).is('<1>,,<3>') ;   // without separator: none
+        t.expect7(l.toString()).is('(1,2,3)') ;
+        t.expect8(Object.keys(defaults)).is(['prefix', 'separator', 'suffix']) ;
+    }) ;
+
+    group.unary("(1.8.14) new TSList(null) or undefined is empty, a non iterable source throws", async(t) => {
+        t.expect0(new TSList<number>(null).length).is(0) ;
+        t.expect1(new TSList<number>(undefined).length).is(0) ;
+        t.expect2(new TSList<number>(null).first).null() ;
+        const notIterable = (e:any) => e instanceof TSError && e.message === 'TSList.constructor(): the source is not iterable' ;
+        t.expect3(() => new TSList<number>(5 as any)).throws(notIterable) ;
+        t.expect4(() => new TSList<number>({ a:1 } as any)).throws(notIterable) ;
+        t.expect5(new TSList<string>('ab').toArray()).is(['a', 'b']) ;
+        t.expect6(new TSList<number>(new Set([1, 2])).toArray()).is([1, 2]) ;
     }) ;
 }) ;

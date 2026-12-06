@@ -3,6 +3,7 @@ import { $charset, $charsetFromBytes, TSCharset } from "../src/tscharset";
 import { TSData } from "../src/tsdata";
 import { TSTest } from "../src/tstester";
 import { TSError } from "../src/tserrors";
+import { AllEdgeValues } from "./boundaries";
 
 export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group) => {
     group.unary("undecodableIndex() of decodable bytes, inspection", async(t) => {
@@ -45,6 +46,28 @@ export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group
         t.expect7(TSCharset.allCharsetNames().includes("utf8")).true() ;
         t.expect8(TSCharset.allCharsetNames().length).gt(10) ;
         t.expect9(TSCharset.systemCharset().name.length).gt(0) ;
+    }) ;
+
+    group.unary("TSCharset — charset() and encoding() of non strings (1.8.14)", async(t) => {
+        const nonStrings = [...AllEdgeValues, Object.create(null), Symbol('charset')].filter(v => typeof v !== 'string') ;
+        const strings = AllEdgeValues.filter(v => typeof v === 'string') ;
+        t.expect0(nonStrings.length).gt(10) ;
+        // they used to throw a TypeError (toLowerCase)
+        nonStrings.forEach((v, i) => {
+            t.expect(() => TSCharset.charset(v), `charset(#${i})`).doesNotThrow() ;
+            t.expect(() => TSCharset.encoding(v), `encoding(#${i})`).doesNotThrow() ;
+        }) ;
+        t.expect1(nonStrings.every(v => TSCharset.charset(v) === undefined)).true() ;
+        t.expect2(nonStrings.every(v => TSCharset.encoding(v) === TSCharset.utf8Charset())).true() ;   // the cached singleton
+        t.expect3(strings.every(v => { TSCharset.charset(v) ; TSCharset.encoding(v as any) ; return true ; })).true() ;
+        // strings are unchanged
+        t.expect4(TSCharset.charset('UTF-8')).is(utf8) ;
+        t.expect5(TSCharset.charset('utf8')).is(utf8) ;
+        t.expect6(TSCharset.charset('iso-8859-1')).is(latin1) ;
+        t.expect7(TSCharset.charset('xyz')).undef() ;
+        t.expect8(TSCharset.encoding('xyz' as any)).is(utf8) ;
+        t.expect9(TSCharset.encoding('latin1')).is(latin1) ;
+        t.expectA(TSCharset.encoding('' as any)).is(utf8) ;
     }) ;
 
     group.unary("$charset() resolver", async(t) => {
@@ -271,6 +294,10 @@ export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group
         }
         t.expect0(() => $charsetFromBytes(bad)).throws(nb('$charsetFromBytes()', 3, '256')) ;
         t.expect1(() => TSCharset.charsetFromDataLike(bad)).throws(nb('TSCharset.charsetFromDataLike()', 3, '256')) ;
+        // a string is array-like: its elements are not bytes
+        t.expect(() => TSCharset.charsetFromDataLike('abc' as any), 'charsetFromDataLike(string)').throws(nb('TSCharset.charsetFromDataLike()', 0, "'a'")) ;
+        // a null or undefined source (from JavaScript, it used to throw a TypeError) and the values which are not array-like give null
+        t.expect([null, undefined, 5, {}, Symbol('s'), true].map(v => TSCharset.charsetFromDataLike(v as any)), 'charsetFromDataLike(not array-like)').is([null, null, null, null, null, null]) ;
         t.expect2(() => TSCharset.isUTF8Charset(bad)).throws(nb('TSCharset.isUTF8Charset()', 3, '256')) ;
         t.expect3(() => TSCharset.stringFromDetectedData(bad)).throws(nb('TSCharset.stringFromDetectedData()', 3, '256')) ;
         t.expect4(() => $charset(bad)).throws(nb('TSCharset.charsetFromDataLike()', 3, '256')) ;
@@ -286,4 +313,32 @@ export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group
         t.expectC(TSCharset.utf16BECharset().stringFromBytes(swapped)).is('A') ;
         t.expectD(Array.from(swapped)).is([0, 0x41]) ;                 // the source is not swapped
     }) ;
+    group.unary("the TSCharset instances and their aliases are frozen (1.8.14)", async(t) => {
+        const isTypeError = (e:any) => e instanceof TypeError ;
+        const names = TSCharset.allCharsetNames() ;
+        let notFrozen = 0 ;
+        for (const n of names) {
+            const cs = TSCharset.charset(n)! ;
+            if (!Object.isFrozen(cs) || !Object.isFrozen(cs.aliases)) { notFrozen++ ; }
+        }
+        t.expect0(names.length > 10).true() ;
+        t.expect1(notFrozen).is(0) ;
+        const utf8 = TSCharset.utf8Charset(), ansi = TSCharset.ansiCharset(), be = TSCharset.utf16BECharset() ;
+        t.expect2(Object.isFrozen(utf8) && Object.isFrozen(ansi) && Object.isFrozen(be)).true() ;
+        t.expect3(() => { (utf8 as any).name = 'latin1' ; }).toThrow(isTypeError) ;
+        t.expect4(() => { (ansi as any).foo = 1 ; }).toThrow(isTypeError) ;
+        t.expect5(() => { (be.aliases as any).push('x') ; }).toThrow(isTypeError) ;
+        t.expect6(() => { (ansi.aliases as any)[0] = 'x' ; }).toThrow(isTypeError) ;
+        t.expect7(utf8.name).is('utf8') ;
+        t.expect8(be.aliases).is(['utf-16be', 'utf_16be']) ;
+        // the charset functions are unchanged
+        t.expect9(TSCharset.charset('ISO-8859-1')).is(TSCharset.latin1Charset()) ;
+        t.expectA(TSCharset.charset('UTF-16BE')).is(be) ;
+        t.expectB($charset('latin1')).is(TSCharset.latin1Charset()) ;
+        t.expectC(ansi.stringFromBytes(ansi.stringToBytes('é€'))).is('é€') ;
+        t.expectD(TSCharset.macCharset().stringFromBytes(TSCharset.macCharset().stringToBytes('àç'))).is('àç') ;
+        t.expectE(be.stringFromBytes(be.stringToBytes('a€'))).is('a€') ;
+        t.expectF($charsetFromBytes(Buffer.from('héllo', 'utf8'))).is(utf8) ;
+    }) ;
 }) ;
+

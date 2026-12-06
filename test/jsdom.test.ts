@@ -53,6 +53,9 @@ import { objectGroups } from './object.test' ;
 import { coupleGroups } from './tscouple.test' ;
 import { listGroups } from './tslist.test' ;
 import { cacheGroups } from './tscache.test' ;
+import { roundTripGroups } from './roundtrip.test' ;
+import { fuzzGroups } from './fuzz.test' ;
+import { edgeGroups } from './edges.test' ;
 import { charsetGroups } from './tscharset.test' ;
 import { contractGroups } from './contract.test' ;
 import { requestGroups } from './tsrequest.test' ;
@@ -92,6 +95,9 @@ tester.addGroups(objectGroups,      "objects") ;
 tester.addGroups(coupleGroups,      "couples") ;
 tester.addGroups(listGroups,        "lists") ;
 tester.addGroups(cacheGroups,       "cache") ;
+tester.addGroups(roundTripGroups,   "roundtrips") ;
+tester.addGroups(fuzzGroups,        "fuzz") ;
+tester.addGroups(edgeGroups,        "edges") ;
 tester.addGroups(charsetGroups,     "charsets") ;
 tester.addGroups(contractGroups,    "contract") ;
 tester.addGroups(requestGroups,     "requests") ;
@@ -116,7 +122,7 @@ tester.addGroup("jsdom environment sanity", async (group) => {
             ['Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148', TSBrowserOS.iOS],
             ['Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36', TSBrowserOS.android],
             ['Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0', TSBrowserOS.linux],
-            ['Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', TSBrowserOS.unknownOS], // was macOS
+            ['Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', TSBrowserOS.chromeOS],  // was macOS, then unknownOS
             ['Mozilla/5.0 (X11; FreeBSD amd64; rv:120.0) Gecko/20100101 Firefox/120.0', TSBrowserOS.unknownOS],                                  // was macOS
         ] ;
         const n:any = window.navigator ;

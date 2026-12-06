@@ -1,9 +1,10 @@
 import { TSDate } from '../src/tsdate';
-import { TSInterval } from '../src/tsinterval' 
+import { $isintervalparams, TSInterval } from '../src/tsinterval' 
 import { TSRange } from '../src/tsrange';
 import { Ascending, Descending, Same } from '../src/types';
 
 import { TSTest } from '../src/tstester';
+import { TSError } from '../src/tserrors';
 
 export const intervalGroups = [
     TSTest.group("Testing TSInterval creation & comparison", async (group) => {
@@ -19,8 +20,8 @@ export const intervalGroups = [
         const B = new TSInterval(D1, null) ;
         const C = new TSInterval(null, D2) ;
         const D = new TSInterval(null, null) ;
-        const Z = TSInterval.make(D1, D1) ;
-        const AB = TSInterval.make(D1B, D2) ;
+        const Z = TSInterval.make(D1, D1)! ;
+        const AB = TSInterval.make(D1B, D2)! ;
     
         group.unary(`test intervals equality`, async (t) => {
             t.expect0(A).is(A) ;
@@ -30,14 +31,14 @@ export const intervalGroups = [
             t.expect4(A).isnot(Z) ;
             t.expect5(A).is(AB) ;
             t.expect6(AB).is(A) ;
-            t.expect7(B).is(TSInterval.make(D1B, null)) ;
-            t.expect8(C).is(TSInterval.make(null, D2.clone())) ;
-            t.expect9(D).is(TSInterval.make(null, null)) ;
+            t.expect7(B).is(TSInterval.make(D1B, null)!) ;
+            t.expect8(C).is(TSInterval.make(null, D2.clone())!) ;
+            t.expect9(D).is(TSInterval.make(null, null)!) ;
         }) ;
     
         group.unary(`test comparison`, async (t) => {
-            t.expect0(TSInterval.make(D0,D1).compare(A)).is(Ascending) ;
-            t.expect1(A.compare(TSInterval.make(D0,D1))).is(Descending) ;
+            t.expect0(TSInterval.make(D0,D1)!.compare(A)).is(Ascending) ;
+            t.expect1(A.compare(TSInterval.make(D0,D1)!)).is(Descending) ;
             t.expect2(A.compare(AB)).is(Same) ;
             t.expect3(A.compare(B)).toBeUndefined() ;
         }) ;
@@ -103,13 +104,13 @@ export const intervalGroups = [
         const D2  = new TSDate(1945,5,8, 23, 12, 10) ;
         const D3  = new TSDate(1945,5,8, 23, 50, 0) ;
     
-        const A = TSInterval.make(D0, D1) ;
-        const B = TSInterval.make(D1, D2) ;
-        const C = TSInterval.make(D0, D3) ;
-        const D = TSInterval.make(D2, TSDate.fromEpoch(0)) ;
-        const X = TSInterval.make(null, D2) ;
-        const Y = TSInterval.make(D2, null) ;
-        const Z = TSInterval.make(null, null) ;
+        const A = TSInterval.make(D0, D1)! ;
+        const B = TSInterval.make(D1, D2)! ;
+        const C = TSInterval.make(D0, D3)! ;
+        const D = TSInterval.make(D2, TSDate.fromEpoch(0))! ;
+        const X = TSInterval.make(null, D2)! ;
+        const Y = TSInterval.make(D2, null)! ;
+        const Z = TSInterval.make(null, null)! ;
     
         group.unary('interval.intersects()', async (t) => {
             t.expect0(Z.intersects(X)).true() ;
@@ -203,7 +204,7 @@ export const intervalGroups = [
         }) ;
 
         group.unary('toJSON() / toArray() / start / end / make', async (t) => {
-            const a = TSInterval.make(noon, d20) ;
+            const a = TSInterval.make(noon, d20)! ;
             t.expect0(a.toArray()).is([a]) ;
             const j = a.toJSON() ;
             t.expect1(j.start).is(noon.toJSON()) ;
@@ -273,7 +274,7 @@ export const intervalGroups = [
             const I = new TSInterval(null, null) ;
             t.expect0(I.containsDate(d2020)).true() ;
             t.expect1(I.containsDate(d2024)).true() ;
-            t.expect2(TSInterval.make(d2021, d2021).containsDate(d2021)).false() ; // empty interval
+            t.expect2(TSInterval.make(d2021, d2021)!.containsDate(d2021)).false() ; // empty interval
         }) ;
     }),
     TSTest.group("TSInterval — validity, empty and infinite intervals inclusion", async (group) => {
@@ -288,7 +289,7 @@ export const intervalGroups = [
 
         group.unary('an inverted interval cannot be created, like a TSRange', async (t) => {
             t.expect0(() => new TSInterval(D3, D1)).toThrow('TSInterval.constructor(): second provided date is anterior to the first one') ;
-            t.expect1(() => TSInterval.make(D3, D1)).toThrow(/anterior/) ;
+            t.expect1(TSInterval.make(D3, D1)).null() ;      // make() gives null (it used to throw)
             t.expect2(() => new TSRange(D3, D1)).toThrow(/anterior/) ;
             t.expect3(() => new TSInterval(D1, D1)).notToThrow() ;   // an empty interval is valid
             // an interval inverted afterwards is invalid and contains or intersects nothing
@@ -506,6 +507,31 @@ export const intervalGroups = [
             t.expectC(I(E(0), E(5)).intersectionInterval(I(E(5), E(10)))).is(I(E(5), E(5))) ;
         }) ;
     }),
+    TSTest.group("TSInterval — null and undefined operands, like TSRange", async (group) => {
+        const d1 = new TSDate(2024, 1, 1), d2 = new TSDate(2024, 2, 1) ;
+        const list = [new TSInterval(d1, d2), new TSInterval(d1, d1), new TSInterval(d1, null), new TSInterval(null, d2), new TSInterval(null, null)] ;
+        const nulls:any[] = [null, undefined] ;
+
+        group.unary('unionInterval() and intersectionInterval() give a copy of this', async (t) => {
+            const copies = list.flatMap(i => nulls.flatMap(n => [i.unionInterval(n), i.intersectionInterval(n)].map(c => !!c && c !== i && c.isEqual(i)))) ;
+            t.expect0(copies.every(b => b)).true() ;
+            t.expect1(copies.length).is(20) ;
+            const bad = new TSInterval(d1, d2) ;
+            bad.first = new TSDate(2024, 3, 1) ;
+            t.expect2(nulls.flatMap(n => [bad.unionInterval(n), bad.intersectionInterval(n)])).is([null, null, null, null]) ;
+        }) ;
+
+        group.unary('the predicates are false', async (t) => {
+            const res = list.flatMap(i => nulls.flatMap(n => [i.contains(n), i.intersects(n), i.containedIn(n), i.containsDate(n), i.hasSameRange(n), i.continuousWith(n)])) ;
+            t.expect0(res.length).is(60) ;
+            t.expect1(res.some(b => b)).false() ;
+            // like TSRange.containsLocation() for a non number, a value without a timestamp is not contained (from JavaScript)
+            const all = new TSInterval(null, null) ;
+            t.expect2([5, 'x', {}].map(v => all.containsDate(v as any))).is([false, false, false]) ;
+            t.expect3(list[0].containsDate(new Date(2024, 0, 15) as any)).true() ;
+        }) ;
+    }),
+
     TSTest.group("TSInterval — compare() of unbounded intervals", async (group) => {
         group.unary('an unbounded interval overlapping a bounded one is not ordered', async (t) => {
             const m = (mo:number) => new TSDate(2024, mo, 1) ;
@@ -516,6 +542,63 @@ export const intervalGroups = [
             t.expect3(janMar.compare(new TSInterval(m(2), null))).undef() ;     // symmetric
             t.expect4(new TSInterval(m(3), null).compare(janMar)).is(Descending) ;
             t.expect5(new TSInterval(null, m(1)).compare(janMar)).is(Ascending) ;
+        }) ;
+    }),
+    TSTest.group("TSInterval — make(), fromArray() and $isintervalparams() (1.8.14)", async (group) => {
+        const d1 = new TSDate(2024, 1, 1), d2 = new TSDate(2024, 2, 1) ;
+        const bad:[any, any][] = [
+            [d2, d1], [d1, 5], [5, d1], [d1, '2024-02-01'], [{}, d1], [d1, new Date(Number.NaN)], [Symbol('s'), null],
+            [d1, [d2]], [Number.NaN, null], [d1, true],
+        ] ;
+
+        group.unary("make() and fromArray() give null for invalid parameters, like TSRange", async (t) => {
+            t.expect0(bad.filter(([a, b]) => TSInterval.make(a, b) !== null).map((_, i) => i)).is([]) ;
+            t.expect1(bad.filter(([a, b]) => TSInterval.fromArray([a, b]) !== null).map((_, i) => i)).is([]) ;
+            t.expect2(bad.filter(([a, b]) => $isintervalparams(a, b)).map((_, i) => i)).is([]) ;
+            t.expect3([TSInterval.fromArray(null), TSInterval.fromArray([]), TSInterval.fromArray([d1]), TSInterval.fromArray([d1, d2, null])]).is([null, null, null, null]) ;
+        }) ;
+
+        group.unary("valid parameters: infinite bounds, empty interval and Date bounds", async (t) => {
+            t.expect0([TSInterval.make(d1, d2), TSInterval.make(null, d2), TSInterval.make(d1, undefined), TSInterval.make(null, null), TSInterval.make(d1, d1)]
+                .every(i => i instanceof TSInterval)).true() ;
+            t.expect1(TSInterval.make(d1, d1)!.isEmpty).true() ;
+            t.expect2(TSInterval.fromArray([d1, d2])!.isEqual(new TSInterval(d1, d2))).true() ;
+            t.expect3([$isintervalparams(d1, d2), $isintervalparams(null, null), $isintervalparams(d1, d1)]).is([true, true, true]) ;
+            // a valid Date is converted in a TSDate (it used to be kept as a Date)
+            const i = TSInterval.make(new Date(2024, 0, 1), new Date(2024, 1, 1))! ;
+            t.expect4([i.first instanceof TSDate, i.second instanceof TSDate, i.isEqual(new TSInterval(d1, d2))]).is([true, true, true]) ;
+            const j = new TSInterval(new Date(2024, 0, 1), null) ;
+            t.expect5([j.first instanceof TSDate, j.first?.isEqual(d1), j.second]).is([true, true, null]) ;
+            t.expect6(TSInterval.make(new Date(2024, 1, 1), d1)).null() ;   // the converted Dates are checked too
+        }) ;
+
+        group.unary("a start at TSDate.pastDate and an end at TSDate.futureDate are infinite bounds", async (t) => {
+            const pairs:[TSInterval|null, TSInterval][] = [
+                [new TSInterval(TSDate.pastDate, d1), new TSInterval(null, d1)], [new TSInterval(d1, TSDate.futureDate), new TSInterval(d1, null)],
+                [TSInterval.make(TSDate.pastDate, TSDate.futureDate), new TSInterval(null, null)], [TSInterval.fromArray([new TSDate(TSDate.PAST), d1]), new TSInterval(null, d1)],
+                [TSInterval.make(new Date(-8.64e15), d1), new TSInterval(null, d1)], [TSInterval.make(d1, new Date(8.64e15)), new TSInterval(d1, null)],
+            ] ;
+            // the greatest JS Date (+275760-09-13) is before TSDate.futureDate (275760-12-31T23:59:59): it stays a normal end
+            // (whereas a Date before the year 1 is converted in TSDate.pastDate by TSDate.fromDate())
+            t.expect0(pairs.map(([a, b]) => !!a && a.first === b.first && a.second === b.second && a.isEqual(b) && a.compare(b) === 0)).is([true, true, true, true, true, false]) ;
+            t.expect5(TSInterval.make(d1, new Date(8.64e15))?.second?.timestamp).is(TSDate.fromDate(new Date(8.64e15))!.timestamp) ;
+            const until = new TSInterval(TSDate.pastDate, d1), from = new TSInterval(d1, TSDate.futureDate) ;
+            t.expect1([until.hasSignificantRange, until.range.isValid, from.containsDate(TSDate.futureDate), until.toJSON().start]).is([false, false, true, null]) ;
+            // the other bounds are dates: a pastDate end, a futureDate start
+            const p = new TSInterval(TSDate.pastDate, TSDate.pastDate), f = new TSInterval(TSDate.futureDate, null) ;
+            t.expect2([p.first, p.second === TSDate.pastDate, p.isEmpty, f.first === TSDate.futureDate]).is([null, true, false, true]) ;
+            t.expect3($isintervalparams(TSDate.futureDate, TSDate.futureDate)).true() ;
+            // WARNING: only when the interval is created, not when first or second are changed
+            const i = new TSInterval(null, d1) ;
+            i.first = TSDate.pastDate ;
+            t.expect4(i.first === TSDate.pastDate).true() ;
+        }) ;
+
+        group.unary("the constructor still throws, with a message which says what is wrong", async (t) => {
+            t.expect0(() => new TSInterval(d2, d1)).toThrow(/anterior/) ;
+            t.expect1(bad.slice(1).filter(([a, b]) => {
+                try { new TSInterval(a, b) ; return true ; } catch (e:any) { return !(e instanceof TSError) || !/bad bound/.test(e.message) ; }
+            }).map((_, i) => i + 1)).is([]) ;
         }) ;
     }),
 ] ;

@@ -1,13 +1,13 @@
-import { Nullable, StringDictionary, TSDataLike, TSDictionary, UINT8_MAX } from './types';
-import { $isnumber, $isstring, $length, $ok, $isarray, $tounsigned, $string, $isunsigned, $ismethod, $issafekey } from './commons';
+import { Nullable, Resp, RespType, StringDictionary, TIMER_MAX_DELAY, TSDataLike, TSDictionary, UINT8_MAX } from './types';
+import { $tounsigned, $string } from './commons';
+import { $ftrim, $isarray, $ismethod, $isnumber, $issafekey, $isstring, $isunsigned, $length, $ok, $strlen, __isBlob } from './core';
 import { TSError, TSUniqueError } from './tserrors';
 import { $jsonparse, $timeout } from './utils';
-import { $ftrim } from './strings';
 import { $encodeBase64, __encodeBase64 } from './data';
 import { TSData } from './tsdata';
 import { TSURL, __absoluteURLRegex } from './tsurl';
 import { $map } from './array';
-import { $charset, EncodingOrCharset } from './tscharset';
+import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
 import { $iscollection } from './tsobject'
 import { $declareMethods } from "./object";
 
@@ -48,7 +48,17 @@ export function $query(baseURL:string, query:TSDictionary) : string {
     }
 
     const s = params.toString() ;
-    return $length(s) ? baseURL + '?' + s : baseURL ;
+    if (!$strlen(s)) { return baseURL ; }
+
+    // new parameters are appended to the existing query (if any), before the fragment (if any)
+    const hash = baseURL.indexOf('#') ;
+    const base = hash < 0 ? baseURL : baseURL.slice(0, hash) ;
+    return base + _querySeparator(base) + s + (hash < 0 ? '' : baseURL.slice(hash)) ;
+}
+
+function _querySeparator(base:string) : string {
+    if (!base.includes('?')) { return '?' ; }
+    return base.endsWith('?') || base.endsWith('&') ? '' : '&' ;
 }
 
 function _appendUniqueQueryValues(params:URLSearchParams, key:string, values:Iterable<any>) {
@@ -64,82 +74,9 @@ function _appendUniqueQueryValues(params:URLSearchParams, key:string, values:Ite
     }
 }
 
-export enum Resp {
-	// info responses
-	Continue = 100,
-	SwitchingProtocol = 101,
-	Processing = 103,
-
-	// success responses
-	OK = 200,
-	Created = 201,
-	Accepted = 202,
-	NonAuthoritativeInformation = 203,
-	NoContent = 204,
-	ResetContent = 205,
-	PartialContent = 206,
-	MultiStatus = 207,
-	AlreadyReported = 208,
-	ContentDifferent = 210,
-	IMUsed = 226,
-
-	// redirections
-	MultipleChoices = 300,
-	Moved = 301,
-	Found = 302,
-	SeeOther = 303,
-	NotModified = 304,
-	UseProxy = 305,
-	SwitchProxy = 306,
-	TemporaryRedirect = 307,
-	PermanentRedirect = 308,
-	TooManyRedirects = 310,
-
-	// client errors
-	BadRequest = 400,
-	Unauthorized = 401,
-	PaymentRequired = 402,
-	Forbidden = 403,
-	NotFound = 404,
-	NotAllowed = 405,
-	NotAcceptable = 406,
-	ProxyAuthenticationRequired = 407,
-	TimeOut = 408,
-	Conflict = 409,
-	Gone = 410,
-	LengthRequired = 411,
-	PreconditionFailed = 412,
-	TooLarge = 413,
-	URITooLong = 414,
-	UnsupportedMedia = 415,
-	RequestedRangeUnsatisfiable = 416,
-	ExpectationFailed = 417,
-	TeaPot = 418,
-	Misdirected = 421,
-	Unprocessable = 422,
-	Locked = 423,
-	MethodFailure = 424,
-	TooEarly = 425,
-	UpgradeRequired = 426,
-	PreconditionRequired = 428,
-	TooManyRequests = 429,
-	LegallyUnavailable = 451,
-	Unrecoverable = 456,
-
-	// server errors
-	InternalError = 500,
-	NotImplemented = 501,
-	BadGateway = 502,
-	Unavailable = 503,
-	GatewayTimeOut = 504,
-	NotSupported = 505,
-	VariantAlsoNegotiates = 506,
-	InsufficientStorage = 507,
-	LoopDetected = 508,
-	BandwidthLimitExceeded = 509,
-	NotExtended = 510,
-	NetworkAuthenticationRequired = 511	
-}
+// Resp and RespType are declared in types.ts (a module without any run time import) so that
+// tserrors.ts can use Resp without loading tsrequest.ts ; they are re-exported here unchanged.
+export { Resp, RespType } ;
 
 export enum Verb {
 	Get = 'GET',
@@ -148,18 +85,6 @@ export enum Verb {
 	Delete = 'DELETE',
 	Patch = 'PATCH'
 }
-
-export enum RespType {
-	Json = 'json',
-    OptionalJson = 'json?',
-	Buffer = 'arraybuffer',
-	String = 'text',
-	Stream = 'stream'
-}
-
-
-export const NO_BODY = undefined ;
-export const NO_HEADERS = {} ;
 
 export type TSRequestHeaders = { [key:string]: string | string[] | number } ;
 export type TSResponseHeaders = Headers ;
@@ -195,7 +120,8 @@ export class TSRequest {
     private _baseURL:string = TSRequest.DefaultURL ;
     private _managesCredential:boolean = false ;
 
-    public constructor(baseURL:string='', opts:TSRequestOptions = {}) {
+    public constructor(baseURL:string='', opts?:Nullable<TSRequestOptions>) {
+        if (!$ok(opts)) { opts = {}; }
         this.baseURL = baseURL ;
         this.commonHeaders= $ok(opts?.headers) ? _standardHeaders(opts.headers!) : {} ;
 		
@@ -214,9 +140,7 @@ export class TSRequest {
             this.setAuth(opts.auth as TSRequestAuth) ;
         }
 
-        if ($ok(opts.timeout) && opts.timeout! < 0) { 
-            TSError.throw('TSRequest.constructor(): if set, timeout option should be positive', { baseURL:baseURL, options:opts}) ; 
-        }
+        _checkTimeout('TSRequest.constructor(): if set, timeout option', opts.timeout, { baseURL:baseURL, options:opts}) ;
         
 		const commonTimeout = $tounsigned(opts.timeout) ;
 		if (commonTimeout > 0) { this.defaultTimeOut = commonTimeout ; }
@@ -238,7 +162,7 @@ export class TSRequest {
     public set managesCredential(flag:boolean) {this._managesCredential = !!flag ; }
 
 	public setAuth(auth?:Nullable<TSRequestAuth>) {
-		if ($ok(auth) && $length(auth!.login)) {
+		if ($ok(auth) && $strlen(auth!.login)) {
 			this.basicAuth = $basicauth(auth!.login, auth!.password, auth!.encoding) ;
 		}
 		else { 
@@ -293,10 +217,10 @@ export class TSRequest {
         if (this.managesCredential) {
             config.credentials = 'include' ;
         }
-		if ($length(this.token)) {
+		if ($strlen(this.token)) {
 			requestHeaders!['Authorization'] = this.token! ;
 		}
-		else if ($length(this.basicAuth)) {
+		else if ($strlen(this.basicAuth)) {
 			requestHeaders!['Authorization'] = this.basicAuth! ;
 		}
         const errorInfo = { 
@@ -314,7 +238,7 @@ export class TSRequest {
         if (!$ok(finalURL)) {
             TSError.throw('TSRequest.req(): impossible to compose base URL and relativeURL', errorInfo) ; 
         }
-        if ($length(finalURL) > 1 && finalURL?.endsWith('/') && !this._keepsTrailingSlashOf($string(relativeURL))) { finalURL = finalURL.slice(0, -1) ; }
+        if ($strlen(finalURL) > 1 && finalURL?.endsWith('/') && !this._keepsTrailingSlashOf($string(relativeURL))) { finalURL = finalURL.slice(0, -1) ; }
 
         _setRequestBody(config, requestHeaders, body, errorInfo) ;
         // checked before the network is used, like the other parameters (fetch() used to throw a TypeError)
@@ -323,9 +247,7 @@ export class TSRequest {
             TSError.throw(`TSRequest.req(): a ${upperMethod} request cannot have a body`, errorInfo) ;
         }
 
-        if ($ok(timeout) && timeout < 0) { 
-            TSError.throw('TSRequest.req(): if set, timeout parameter should be positive or 0', errorInfo) ; 
-        }
+        _checkTimeout('TSRequest.req(): if set, timeout parameter', timeout, errorInfo) ;
 
 		timeout = $tounsigned(timeout) ;
 		if (!timeout) { timeout = this.defaultTimeOut ; }
@@ -371,6 +293,12 @@ export class TSRequest {
 
 type RequestBodyValue = BodyInit|TSData|number|boolean|object ;
 
+// a null or undefined timeout is not checked
+function _checkTimeout(prefix:string, timeout:Nullable<number>, info:TSDictionary) {
+    if ($ok(timeout) && timeout! < 0) { TSError.throw(`${prefix} should be positive or 0`, info) ; }
+    if ($ok(timeout) && timeout! > TIMER_MAX_DELAY) { TSError.throw(`${prefix} must not exceed ${TIMER_MAX_DELAY} ms`, info) ; }
+}
+
 function _setRequestBody(config:RequestInit, requestHeaders:StringDictionary, body:Nullable<RequestBodyValue>, errorInfo:TSDictionary) {
     switch (typeof body) {
         case 'undefined': break ;
@@ -393,8 +321,8 @@ function _setRequestBody(config:RequestInit, requestHeaders:StringDictionary, bo
 
 function _setObjectRequestBody(config:RequestInit, requestHeaders:StringDictionary, body:NonNullable<object>) {
     if (body instanceof TSData) { config.body = new Uint8Array(body.mutableBuffer) ; }
-    else if (body instanceof FormData || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || _isReadableStream(body) || body instanceof Blob) { config.body = body as BodyInit ; }
-    else if (body instanceof URLSearchParams) { 
+    else if (_isInstance(body, 'FormData') || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || _isReadableStream(body) || __isBlob(body)) { config.body = body as BodyInit ; }
+    else if (_isInstance(body, 'URLSearchParams')) { 
         config.body = body.toString() ;
         _maySetContentType(requestHeaders, RequestBodyType.UrlEncoded) ;
     } else {
@@ -435,7 +363,7 @@ function _fetchErrorStatus(e:any, timeoutError:any):number {
     if ($isnumber(e?.statusCode)) { return e.statusCode ; }
     if ($isnumber(e?.status)) { return e.status ; }
     let code = (((e as TypeError)?.cause) as any)?.code ;
-    if (!$length(code)) {
+    if (!$strlen(code)) {
         code = $string(e?.code)
     }
     switch (code) {
@@ -503,9 +431,15 @@ function _capitalizeHeaderName(s:string):string {
 
 function _maySetHeader(headers:StringDictionary, header:string, value:string) {
     header = _capitalizeHeaderName(header) ;
-    if (!$length(headers[header]) && $length(value)) {
+    if (!$strlen(headers[header]) && $strlen(value)) {
         headers[header] = value ;
     }
+}
+
+// v instanceof globalThis[className], false (without throwing) where this class does not exist
+function _isInstance<K extends 'FormData'|'URLSearchParams'>(v:any, className:K):v is (K extends 'FormData' ? FormData : URLSearchParams) {
+    const c = (globalThis as any)[className] ;
+    return typeof c === 'function' && v instanceof c ;
 }
 
 function _isReadableStream(v:NonNullable<any>):boolean {
@@ -540,18 +474,20 @@ declare global {
     }
 }
 
-$declareMethods(URLSearchParams, {
-    query(this: URLSearchParams): StringDictionary | null {
-        const ret:StringDictionary = {} ;
-        let total = 0 ;
-        // a repeated key keeps its last value: TSServer end points use the query parser
-        // definition instead, to get arrays and to refuse repeated scalar parameters
-        for (const [key, value] of this) {
-            if (key.length > 0 && $issafekey(key)) { ret[key] = value ; total ++ ; } // see $issafekey()
-        }
-        return total > 0 ? ret : null ;
-    },
-}) ;
+if (typeof URLSearchParams === 'function') { // no URLSearchParams class in some engines (eg. QuickJS)
+    $declareMethods(URLSearchParams, {
+        query(this: URLSearchParams): StringDictionary | null {
+            const ret:StringDictionary = {} ;
+            let total = 0 ;
+            // a repeated key keeps its last value: TSServer end points use the query parser
+            // definition instead, to get arrays and to refuse repeated scalar parameters
+            for (const [key, value] of this) {
+                if (key.length > 0 && $issafekey(key)) { ret[key] = value ; total ++ ; } // see $issafekey()
+            }
+            return total > 0 ? ret : null ;
+        },
+    }) ;
+}
 
 export type TSMultipartEntry = string | Blob ;
 
@@ -564,19 +500,19 @@ export type TSMultipartEntry = string | Blob ;
  */
 export async function $generateMultiPartBody(dict:TSDictionary<TSMultipartEntry>, boundary:string):Promise<Uint8Array|null>
 {
-    const encoder = new TextEncoder() ;
+    const utf8 = TSCharset.utf8Charset() ;
     const parts:Uint8Array[] = [] ;
     for (const [key, value] of Object.entries(dict)) {
-        if (!$isstring(value) && !(value instanceof Blob)) { continue ; } // File is a subclass of Blob
+        if (!$isstring(value) && !__isBlob(value)) { continue ; } // File is a subclass of Blob
         parts.push(
-            encoder.encode(_multipartHeaders(key, value, boundary)),
+            utf8.uint8ArrayFromString(_multipartHeaders(key, value, boundary)),
             // the blob content is sent unchanged (it used to be decoded as an UTF-8 text, which did corrupt binary files)
-            $isstring(value) ? encoder.encode(value) : new Uint8Array(await value.arrayBuffer()), // NOSONAR: blobs read one by one in part order, parallel reads would gain nothing
-            encoder.encode('\r\n')
+            $isstring(value) ? utf8.uint8ArrayFromString(value) : new Uint8Array(await value.arrayBuffer()), // NOSONAR: blobs read one by one in part order, parallel reads would gain nothing
+            utf8.uint8ArrayFromString('\r\n')
         ) ;
     }
     if (!parts.length) { return null ; }
-    parts.push(encoder.encode(`--${boundary}--\r\n`)) ;
+    parts.push(utf8.uint8ArrayFromString(`--${boundary}--\r\n`)) ;
 
     const ret = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)) ;
     let offset = 0 ;
@@ -591,7 +527,10 @@ export async function $generateMultiPartBody(dict:TSDictionary<TSMultipartEntry>
 export async function $generateMultiPartBodyString(dict:TSDictionary<TSMultipartEntry>, boundary:string):Promise<string|null>
 {
     const body = await $generateMultiPartBody(dict, boundary) ;
-    return $ok(body) ? new TextDecoder().decode(body) : null ;
+    if (!$ok(body)) { return null ; }
+    // a leading UTF-8 BOM is skipped (as the standard UTF-8 decoding does)
+    const bom = body!.length >= 3 && body![0] === 0xEF && body![1] === 0xBB && body![2] === 0xBF ;
+    return TSCharset.utf8Charset().stringFromBytes(body!, bom ? 3 : 0) ;
 }
 
 // a blob is sent as a file, with a file name: without it, it would be read as a text field
@@ -600,7 +539,7 @@ function _multipartHeaders(key:string, value:TSMultipartEntry, boundary:string):
     let disposition = `Content-Disposition: form-data; name="${_multipartQuoted(key)}"` ;
     let type = 'text/plain' ;
     if (!$isstring(value)) {
-        type = $length(value.type) ? value.type : 'application/octet-stream' ;
+        type = $strlen(value.type) ? value.type : 'application/octet-stream' ;
         const name = (value as any).name ;
         disposition += `; filename="${_multipartQuoted($isstring(name) ? name : 'blob')}"` ;
     }

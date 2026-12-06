@@ -1,9 +1,10 @@
-import { $count, $defined, $isarray, $isbool, $isdataobject, $isdate, $isemail, $isfunction, $isint, $isipaddress, $isipv4, $isipv6, $isiterable, $isnumber, $isobject, $isphonenumber, $isstring, $isunsigned, $isurl, $isuuid, $keys, $length, $ok, $string } from "./commons";
+import { $isdataobject, $isdate, $isemail, $isipaddress, $isipv4, $isipv6, $isphonenumber, $isurl, $isuuid, $keys, $string } from "./commons";
+import { $count, $defined, $isarray, $isbool, $isfunction, $isint, $isiterable, $isnumber, $isobject, $isstring, $isunsigned, $length, $ok, $strlen } from "./core";
 import { $compare, $equal, $unorderedEqual } from "./compare";
 import { TSRange } from "./tsrange";
 import { TSRangeSet } from "./tsrangeset";
 import { TSInterval } from './tsinterval'
-import { Ascending, Descending, Nullable, TSDictionary } from "./types";
+import { Ascending, Descending, Nullable, Same, TSDictionary } from "./types";
 import { $inspect, $logterm, $term, $writeterm, $mark, $ellapsed } from "./utils";
 import { TSList } from "./tslist";
 import { $left } from "./strings";
@@ -61,21 +62,21 @@ export class TSTester {
     { this.addGroups([TSTester.group(s,f, { ...TSTester.globalOptions, ...opts })], name) ; }
 
     public addGroups(grps:TSTestGroup|TSTestGroup[], name?:Nullable<string>) {
-        const hasName = $length(name) > 0 ;
+        const hasName = $strlen(name) > 0 ;
         if (hasName) { this._names.add(name!) ; }
         if (grps instanceof TSTestGroup) { grps = [grps] ; }
         for (let g of grps) { 
             this.groups.push(g) ; 
             if (hasName) { g.name = name! ; }
-            else if ($length(g.name) > 0) { this._names.add(g.name!) ; }
+            else if ($strlen(g.name) > 0) { this._names.add(g.name!) ; }
         }
     }
     public log(format:string, ...args:any[]) {
-        $logterm(format, args) ;
+        $logterm(format, ...args) ;
     }
 
     public get names():string[] { return Array.from(this._names) ; }
-    public containsName(s:Nullable<string>) { return $length(s) ? this._names.has(s!) : false ; }
+    public containsName(s:Nullable<string>) { return $strlen(s) ? this._names.has(s!) : false ; }
 
     public async dumpGroupsList(clearScreen:boolean = false) {
         const n = $count(this.groups) ;
@@ -95,7 +96,8 @@ export class TSTester {
         }
     }
 
-    public async run(opts:TSTesterOptions = {}):Promise<TSTesterResult> {
+    public async run(opts?:Nullable<TSTesterOptions>):Promise<TSTesterResult> {
+        if (!$ok(opts)) { opts = {}; }
 
         if (opts.listTests) {
             await this.dumpGroupsList(opts.clearScreen) ;
@@ -110,7 +112,7 @@ export class TSTester {
         const result = await this._runGroups(groups) ;
 
         if (result.stopped) {
-            this.log($length(result.stopReason) ? `&R&w  TESTS DID STOP: ${result.stopReason!.doubleEscape('&')}  &0` : '&R&w  TESTS DID STOP ON FIRST TEST FAILED  &0') ;
+            this.log($strlen(result.stopReason) ? `&R&w  TESTS DID STOP: ${result.stopReason!.doubleEscape('&')}  &0` : '&R&w  TESTS DID STOP ON FIRST TEST FAILED  &0') ;
             if ($isfunction(opts.stopItCallback)) { await opts.stopItCallback(this) ; }
         }
         else { this._logResult(result, start) ; }
@@ -121,7 +123,7 @@ export class TSTester {
     private async _preparedGroups(names:Nullable<string[]>):Promise<TSTestGroup[]> {
         const focusNames = $count(names) ? names!.filter(fn => this.containsName(fn)) : [] ;
         for (let g of this.groups) { 
-            if ($length(g.name) && focusNames.includes(g.name!)) { g.focused = true ; }
+            if ($strlen(g.name) && focusNames.includes(g.name!)) { g.focused = true ; }
             await g.prepare() ; // NOSONAR: groups are prepared in order, keep it that way
         }
 
@@ -143,7 +145,7 @@ export class TSTester {
             else { result.passed++ ; }
             if (stopit) { 
                 result.stopped = true ;
-                if ($length(g.stopReason)) { result.stopReason = g.stopReason ; }
+                if ($strlen(g.stopReason)) { result.stopReason = g.stopReason ; }
                 break ; 
             }
         }
@@ -189,13 +191,13 @@ export abstract class TSGenericTest {
         if (opts?.silent) { this.silent = true ; }
         if (opts?.stopOnFirstFail) { this.stopOnFirstFail = true ; }
 
-        if ($length(opts?.name) > 0) { this.name = opts!.name! ; }
+        if ($strlen(opts?.name) > 0) { this.name = opts!.name! ; }
     }
 
     public /* async */ run():Promise<[number, number, boolean]> { return Promise.resolve([0,0, false]) ; }
     // the reason given to TSUnaryTest.stop() if this test did stop the run
     public get stopReason():string|undefined { return undefined ; }
-    public log(format:string, ...args:any[]) { $logterm(format, args) ; }
+    public log(format:string, ...args:any[]) { $logterm(format, ...args) ; }
 
 }
 
@@ -209,15 +211,16 @@ export class TSTestGroup extends TSGenericTest {
         if (opts?.focusGroup) { this.focused = true ; }
     }
 
-    public unary(s:string, f:unaryFN, opts:TSGenericTestOptions = {})
+    public unary(s:string, f:unaryFN, opts?:Nullable<TSGenericTestOptions>)
     {
+        opts = { ...opts } ; // never modify the caller's options object
         if (this.silent) { opts.silent = true ; } 
         if (this.stopOnFirstFail) { opts.stopOnFirstFail = true ; }
         this._unaries.push(new TSUnaryTest(this, s, f, opts)) ; 
     }
     
     public description(str:string)
-    { if ($length(str) && !this.silent) { this._unaries.push(new TSTestDescriptor(str)) ; }}
+    { if ($strlen(str) && !this.silent) { this._unaries.push(new TSTestDescriptor(str)) ; }}
 
     // an exception thrown by the group function is a failure of the group, reported when it is run
     // (it used to stop the whole run). The unary tests declared before the exception are run.
@@ -232,14 +235,14 @@ export class TSTestGroup extends TSGenericTest {
     }
 
     public override log(format:string, ...args:any[])
-    { super.log('  '+format, args) ; }
+    { super.log('  '+format, ...args) ; }
 
     public dumpGroupInfo() {
         const n = this._unaries.length ;
         if (n > 0) {
             const silent = this.silent ? 'silent ' : '' ;
             const focused = this.focused ? 'focused ' : '' ;
-            const name = $length(this.name) ? `&J&w ${this.name!} &0` : '&U&k <Unamed> &0' ;
+            const name = $strlen(this.name) ? `&J&w ${this.name!} &0` : '&U&k <Unamed> &0' ;
             let tests = n === 1 ? `1 test` : `${n} tests` ;
             $writeterm(`&u${silent}${focused}group ${this.desc} ${name}&B&w ${tests} &0`) ;
         }
@@ -298,7 +301,7 @@ export class TSTestGroup extends TSGenericTest {
 
 export class TSTestDescriptor extends TSGenericTest {
     public constructor(s:string) { super($term(s), noopTest) ; }
-    public override log(format:string, ...args:any[]) { super.log('    '+format, args) ; }
+    public override log(format:string, ...args:any[]) { super.log('    '+format, ...args) ; }
     public override async run():Promise<[number, number, boolean]> {
         $logterm(`&x     ➤ logging &y${this.desc} &0`) ;
         return [0,0, false] ; 
@@ -331,7 +334,7 @@ export class TSUnaryTest extends TSGenericTest {
     public set catchFunction(fn:TSUnaryTestCatch) { this._catchFunction = fn ; }
 
     public description(str:string) { this.group.description(str) ; }
-    public override log(format:string, ...args:any[]) { super.log('    '+format, args) ; }
+    public override log(format:string, ...args:any[]) { super.log('    '+format, ...args) ; }
 
     public override async run():Promise<[number, number, boolean]> {
         this._passed = 0 ;
@@ -377,7 +380,7 @@ export class TSUnaryTest extends TSGenericTest {
     }
 
     public register(name:string, value:any)
-    { if ($defined(value) && $length(name)) { this._registrations[name] = value ; }}
+    { if ($defined(value) && $strlen(name)) { this._registrations[name] = value ; }}
 
     public printRegistrations() {
         const keys = $keys(this._registrations)
@@ -394,7 +397,7 @@ export class TSUnaryTest extends TSGenericTest {
 
     public expect(v:any,msg?:Nullable<string>):TSExpectAgent {
         this._expected ++ ;
-        const len = $length(msg) ;
+        const len = $strlen(msg) ;
         if (!len) { msg = this._expected.toString().padStart(4) ; }
         else if (len > 6) { msg = $left(msg, 6) ; }
         return new TSExpectAgent(this, v, msg!.toLowerCase()) ;
@@ -443,7 +446,7 @@ export class TSUnaryTest extends TSGenericTest {
 
     // stops the whole run at the end of this unary test (use return to leave the test immediately)
     public stop(reason?:Nullable<string>) { 
-        this._stopped = $length(reason) ? reason! : "By user command." ; 
+        this._stopped = $strlen(reason) ? reason! : "By user command." ; 
     }
 }
 
@@ -547,9 +550,9 @@ export class TSExpectAgent {
     public neq(aValue:any):boolean      { return this.notToBe(aValue) ; }
 
     public gt(aValue:any):boolean       { return $compare(aValue, this._value) !== Ascending  ? this._compfail(aValue, '>') : this._logpass() ; }
-    public gte(aValue:any):boolean      { return $compare(aValue, this._value) === Descending ? this._compfail(aValue, '≥') : this._logpass() ; }
+    public gte(aValue:any):boolean      { const c = $compare(aValue, this._value) ; return c === Ascending || c === Same ? this._logpass() : this._compfail(aValue, '≥') ; }
     public lt(aValue:any):boolean       { return $compare(aValue, this._value) !== Descending ? this._compfail(aValue, '<') : this._logpass() ; }
-    public lte(aValue:any):boolean      { return $compare(aValue, this._value) === Ascending  ? this._compfail(aValue, '≤') : this._logpass() ; }
+    public lte(aValue:any):boolean      { const c = $compare(aValue, this._value) ; return c === Descending || c === Same ? this._logpass() : this._compfail(aValue, '≤') ; }
 
     // simpler methods
     // NOTE: these used to be instance fields aliased to the methods above
@@ -634,20 +637,29 @@ export class TSExpectAgent {
 
 // logs an unexpected exception with the first lines of its stack
 function _logUnexpectedException(e:unknown) {
-    let s:string ;
-    if (e instanceof Error) {
-        const stack = $length(e.stack) ? e.stack!.split('\n') : [`${e.name}: ${e.message}`] ;
-        s = stack.slice(0, 6).join('\n') ;
-    }
-    else { s = $inspect(e) ; }
-    $logterm(`\n&yexcept&0 &edid throw an unexpected exception:&0\n&O&w${s.replaceAll('&', '&&')}&0`) ;
+    $logterm(`\n&yexcept&0 &edid throw an unexpected exception:&0\n&O&w${__unexpectedExceptionText(e).replaceAll('&', '&&')}&0`) ;
+}
+
+/**
+ * @internal
+ * The text logged for an unexpected exception: for an Error, "name: message" then the first lines
+ * of its stack. Only V8 starts its stacks with "name: message" (not SpiderMonkey, JavaScriptCore
+ * nor QuickJS): when the first line of the stack does not hold the message, it is added before.
+ */
+export function __unexpectedExceptionText(e:unknown):string {
+    if (!(e instanceof Error)) { return $inspect(e) ; }
+    const head = $strlen(e.message) ? `${e.name}: ${e.message}` : e.name ;
+    const stack = $strlen(e.stack) ? e.stack!.split('\n').filter(l => l.trim().length > 0) : [] ;
+    const first = $strlen(e.message) ? e.message.split('\n')[0] : e.name ;
+    if (!stack.length || !stack[0].includes(first)) { stack.unshift(head) ; }
+    return stack.slice(0, 6).join('\n') ;
 }
 
 // returns the kind of container and if it is empty, or undefined if v is not a container
 function _containerEmptiness(v:any):[string, boolean]|undefined {
     if (v instanceof Set || v instanceof Map) { return [v instanceof Set ? 'Set' : 'Map', v.size === 0] ; }
     if ($isarray(v))      { return ['Array', $count(v) === 0] ; }
-    if ($isstring(v))     { return ['String', $length(v) === 0] ; }
+    if ($isstring(v))     { return ['String', $strlen(v) === 0] ; }
     if ($isdataobject(v)) { return ['buffer', $length(v) === 0] ; }
     if (v instanceof TSList) { return ['List', v.count === 0] ; }
     if (v instanceof TSRange || v instanceof TSRangeSet || v instanceof TSInterval) { return ['interval', v.isEmpty] ; }

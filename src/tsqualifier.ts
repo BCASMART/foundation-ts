@@ -1,4 +1,4 @@
-import { $isarray, $issafekey, $isstring, $ok } from "./commons";
+import { $isarray, $issafekey, $isstring, $ok } from "./core";
 import { TSRange } from "./tsrange";
 import { TSRangeSet } from "./tsrangeset";
 import { TSInterval } from "./tsinterval";
@@ -134,11 +134,16 @@ export class TSQualifier<T> {
 
 	public static IN<T>(key:KeyPath<T>, values:QualifierOperand[]):TSQualifier<T> {
         if (values.length === 0) { TSError.throw('TSQualifier.IN(): always returns false with empty values', { key:key, values:values}) ; }
+        // a null or undefined value means an absent or null value, as EQ(key, null) (with several values, it used to match nothing)
+        const nn = _nonNullValues(values) ;
+        if (nn !== values) { return nn.length === 0 ? this.EQ<T>(key, null) : this.OR<T>([this.IN<T>(key, nn), this.EQ<T>(key, null)]) ; }
 		return values.length === 1 ? this.EQ<T>(key, values[0]) : new this<T>('IN', [_split(key), values])
     }
 
     public static NIN<T>(key:KeyPath<T>, values:QualifierOperand[]):TSQualifier<T> {
         if (values.length === 0) { TSError.throw('TSQualifier.NIN(): always returns true with empty values', { key:key, values:values}) ; }
+        const nn = _nonNullValues(values) ;
+        if (nn !== values) { return nn.length === 0 ? this.NEQ<T>(key, null) : this.AND<T>([this.NIN<T>(key, nn), this.NEQ<T>(key, null)]) ; }
 		return values.length === 1 ? this.NEQ<T>(key, values[0]) : new this<T>('NIN', [_split(key), values])
     }
 
@@ -492,11 +497,27 @@ function _likeRegExp(qualifier:TSQualifier<any>, like:string):RegExp {
     return re ;
 }
 
-// regex special characters are escaped, then % matches any string and _ any character.
-// Since the regular expression has no g or y flag, test() keeps no state and can be reused
+// % matches any string and _ any character, new lines and astral characters included (s and u flags: they
+// used not to match them). A backslash followed by %, _ or a backslash gives this character, so that a literal
+// % or _ can be searched ('50\\%'), any other backslash is a backslash. The other regex special characters are
+// escaped. Since the regular expression has no g or y flag, test() keeps no state and can be reused
 function _sqlLikeRegExp(like:string):RegExp {
-    const pattern = like.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`).replaceAll('%', '.*').replaceAll('_', '.') ;
-    return new RegExp(`^${pattern}$`, 'i') ;
+    if (!$isstring(like)) { like = `${like}` ; } // a non string pattern (eg. a number) is used as its string
+    let pattern = '' ;
+    for (let i = 0 ; i < like.length ; i++) {
+        const c = like[i] ;
+        if (c === '\\' && i + 1 < like.length && '%_\\'.includes(like[i+1])) { pattern += _regexChar(like[++i]) ; }
+        else if (c === '%') { pattern += '.*' ; }
+        else if (c === '_') { pattern += '.' ; }
+        else { pattern += _regexChar(c) ; }
+    }
+    return new RegExp(`^${pattern}$`, 'isu') ;
+}
+function _regexChar(c:string):string { return '.*+?^${}()|[]\\/'.includes(c) ? '\\' + c : c ; }
+
+// values itself if it is not an array or has no null or undefined value (other iterables are kept as they are)
+function _nonNullValues(values:QualifierOperand[]):QualifierOperand[] {
+    return $isarray(values) && values.some(v => !$ok(v)) ? values.filter(v => $ok(v)) : values ;
 }
 
 function _containsEqualValue(values:Iterable<any>, v:any):boolean {
@@ -549,7 +570,7 @@ function _valuesForKeyPath(v:any, keyPath:string[]):any[] {
 function _valuesForKey(values:any[], key:string):any[] {
     const newValues:any[] = [] ;
     if (!$issafekey(key)) { return newValues ; } // '__proto__', 'constructor' and 'prototype' are never read (see $issafekey())
-    for (let v of values) { _pushKeyPathValue(newValues, v[key]) ; }
+    for (let v of values) { if ($ok(v)) { _pushKeyPathValue(newValues, v[key]) ; } } // a null element of an array used to throw
     return newValues ;
 }
 

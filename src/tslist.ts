@@ -1,6 +1,8 @@
-import { $defined, $jsonobj, $length, $ok, $string } from "./commons";
+import { $jsonobj, $string } from "./commons";
+import { $ok, $strlen } from "./core";
 import { $compare, $equal} from "./compare"
 import { TSError } from "./tserrors";
+import { $freeze } from "./object";
 import { TSFusionEnumeration } from "./tsfusionnode";
 import { TSClone, TSCollection, TSObject } from "./tsobject";
 import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
@@ -43,11 +45,27 @@ class TSListIterator<T> extends TSListIteratorBase {
     }
 }
 
+// Friend accessors of the private list reference of the nodes (set by TSListNode's static block), used
+// only by TSList. The reference is an ECMAScript private field: it is not enumerable, so it does not appear
+// in JSON.stringify(), Object.keys(), util.inspect() or the structural comparisons, and cannot be modified
+// from outside. _nodeList() returns undefined for a value which is not a TSListNode.
+let _nodeList:(node:any) => TSList<any> | null | undefined ;
+let _setNodeList:(node:TSListNode<any>, list:TSList<any> | null) => void ;
+
 export class TSListNode<T> implements TSObject {
 	public next: TSListNode<T> | null = null;
 	public prev: TSListNode<T> | null = null;
+	#list: TSList<T> | null = null ; // the list holding the node (null when the node is in no list)
 
 	constructor(public data: T) {}
+
+	static {
+		_nodeList = (node:any) => (typeof node === 'object' && node !== null && #list in node) ? (node as TSListNode<any>).#list : undefined ;
+		_setNodeList = (node:TSListNode<any>, list:TSList<any> | null) => { node.#list = list ; } ;
+	}
+
+	// the list holding the node, or null if it was removed from its list (or never inserted in a list)
+	public get list():TSList<T> | null { return this.#list ; }
 
 	// ============ TSObject conformance =============== 
 	public isEqual(other:any) : boolean { 
@@ -70,7 +88,8 @@ export interface TSListToStringOptions<T> {
 }
 
 export class TSList<T> implements TSObject, TSCollection<T>, TSFusionEnumeration, TSClone<TSList<T>>, Iterable<T> {
-    private static readonly __defaultTSListToStringOptions = { prefix:'(', separator:',', suffix:')'} ;
+    // frozen: toString() never writes into its options
+    private static readonly __defaultTSListToStringOptions:Readonly<TSListToStringOptions<any>> = $freeze({ prefix:'(', separator:',', suffix:')'}) ;
 	private _f: TSListNode<T> | null = null ;
 	private _l: TSListNode<T> | null = null ;
 	private _n: number = 0 ;
@@ -80,45 +99,54 @@ export class TSList<T> implements TSObject, TSCollection<T>, TSFusionEnumeration
 	get first():TSListNode<T> | null { return this._f ;}
 	get last():TSListNode<T> | null { return this._l ;}
 
-    public constructor(list?:Iterable<T>) {
-        if ($defined(list)) {
-            for (let object of list) { this.add(object) ; }
+    // null and undefined give an empty list. Another value which is not iterable throws a TSError.
+    public constructor(list?:Nullable<Iterable<T>>) {
+        if ($ok(list)) {
+            if (typeof (list as any)[Symbol.iterator] !== 'function') {
+                TSError.throw('TSList.constructor(): the source is not iterable', { source:list }) ;
+            }
+            for (let object of list!) { this.add(object) ; }
         }
     }
 
 	public insert(data:T, before?:TSListNode<T>):TSListNode<T> {
-		const node = new TSListNode(data) ;
 		if (!this._f) {
 			if ($ok(before)) { 
                 TSError.throw('TSList.insert(): Try to insert data before a suposely existing node in an empty list', { data:data, before:before }) ;
             }
+			const node = new TSListNode(data) ;
+			_setNodeList(node, this) ;
 			this._f = this._l = node ;
 			this._n = 1 ;
+			return node ;
 		}
-		else if (!$ok(before) || before === this._f) {
+		// the node knows its list: checking that before belongs to this list takes a constant time
+		if ($ok(before) && _nodeList(before) !== this) {
+            TSError.throw('TSList.insert(): Try to insert data before a non existing node', { data:data, before:before }) ;
+        }
+		const node = new TSListNode(data) ;
+		_setNodeList(node, this) ;
+		if (!$ok(before) || before === this._f) {
 			this._f.prev = node ;
 			node.next = this._f ;
 			this._f = node ;
 			node.prev = null ;
-			this._n ++ ;
 		}
-		else if (!$ok(this.searchNode((node: TSListNode<T>) => node === before))) {
-            TSError.throw('TSList.insert(): Try to insert data before a non existing node', { data:data, before:before }) ;
-        }
         else {
 			const prev = before!.prev! ;
 			prev.next = node ;
 			node.prev = prev ;
 			node.next = before! ;
 			before!.prev = node ;
-			this._n ++ ;
 		}
+		this._n ++ ;
 		return node ;
 	}
 
 	public add(data:T):TSListNode<T> {
 		if (!this._f) return this.insert(data) ;
 		const node = new TSListNode(data) ;
+		_setNodeList(node, this) ;
 		this._l!.next = node ;
 		node.prev = this._l ;
 		this._l = node ;
@@ -126,8 +154,12 @@ export class TSList<T> implements TSObject, TSCollection<T>, TSFusionEnumeration
 		return node ;
 	}
 
-	/* warning, we dont verify the node appartenance here */
+	// throws a TSError if the node does not belong to this list (node of another list, already removed,
+	// never inserted, or not a TSListNode), instead of corrupting the lists
 	public removeNode(node:TSListNode<T>) {
+		if (_nodeList(node) !== this) {
+			TSError.throw('TSList.removeNode(): the node does not belong to this list', { node:node }) ;
+		}
 		if (node === this._f) {
 			this._f = node.next ;
 			if (this._f) this._f.prev = null ;
@@ -146,19 +178,20 @@ export class TSList<T> implements TSObject, TSCollection<T>, TSFusionEnumeration
 		}
 		this._n -- ;
 		node.next = node.prev = null ; // remove useless pointers
+		_setNodeList(node, null) ;
 	}
 
+	// unlinks all the nodes, which then belong to no list
 	public clear() {
 		let l = this._f ;
-		if (l != null) {
-			while (l.next !== null) {
-				l.prev = null ;
-				l = l.next ;
-				l.prev!.next = null ;
-			}
-			this._f = this._l = null ;
-			this._n = 0 ;
+		while (l !== null) {
+			const next:TSListNode<T> | null = l.next ;
+			l.prev = l.next = null ;
+			_setNodeList(l, null) ;
+			l = next ;
 		}
+		this._f = this._l = null ;
+		this._n = 0 ;
 	}
 
 	// the list methods use loops: they used to be recursive, so that long lists (about 8000 nodes) overflowed the stack
@@ -215,17 +248,18 @@ export class TSList<T> implements TSObject, TSCollection<T>, TSFusionEnumeration
         if (a !== null) { return Descending ; }
         return b === null ? Same : Ascending ;
     }
+	// the given options are never modified
 	public toString(opts:TSListToStringOptions<T> = TSList.__defaultTSListToStringOptions):string {
 		let s = $ok(opts.prefix) ? opts.prefix : '' ;
-		if (!$ok(opts.printer)) opts.printer = d => (d as any).toString() ;
+		const printer:(data:T) => Nullable<string> = $ok(opts.printer) ? opts.printer! : d => ($ok(d) ? (d as any).toString() : null) ;
 
-		const sepa = $length(opts.separator) > 0 ? opts.separator : undefined ;
+		const sepa = $strlen(opts.separator) > 0 ? opts.separator : undefined ;
 		for (let node = this._f ; node ; node = node.next) {
-			const element = opts.printer!(node.data) ;
+			const element = printer(node.data) ;
 			if ($ok(element)) { s = s + element ; }
 			if (node.next !== null && sepa) { s = s + sepa ; }
 		}
-		if ($length(opts.suffix)) { s = s + opts.suffix ; }
+		if ($strlen(opts.suffix)) { s = s + opts.suffix ; }
 		return s ;
 	}
 

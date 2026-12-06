@@ -1,7 +1,7 @@
 import { ServerResponse } from "http" ; // NOSONAR: no 'node:' prefix for webpack 5
 
-import { $defined, $isfunction, $isproperty, $issafekey, $isstring, $keys, $length, $ok, $string, $valueorundefine } from "./commons";
-import { $ftrim } from "./strings";
+import { $keys, $string } from "./commons";
+import { $defined, $ftrim, $isfunction, $isproperty, $issafekey, $isstring, $length, $ok, $strlen, $valueorundefine } from "./core";
 import { TSCharset } from "./tscharset";
 import { TSError } from "./tserrors";
 import { TSLeafOptionalNode, TSNode, TSParser, TSParserOptions, isLeafParserType } from "./tsparser";
@@ -90,7 +90,7 @@ export class TSServerEndPoint {
         if (!$ok(manager)) { 
            TSError.throw(`Method '${req.method}' not implemented on url '${req.url.pathname}'`, Resp.NotImplemented, {
              method:req.method,
-             path:$length(req.url.pathname) ? req.url.pathname : '/',
+             path:$strlen(req.url.pathname) ? req.url.pathname : '/',
              serverError:TSServerErrorCodes.MethodNotImplemented
             }) ; 
         }
@@ -266,7 +266,7 @@ class TSServerEndPointManager {
     private _throwBadRequest(req: TSServerRequest, message:string, serverError:TSServerErrorCodes, errors?:Nullable<string[]>):never {
         TSError.throw(message, Resp.BadRequest, {
             method:this._method,
-            path:$length(req.url.pathname) ? req.url.pathname : '/',
+            path:$strlen(req.url.pathname) ? req.url.pathname : '/',
             ...(errors !== undefined ? { errors:errors } : {}),
             serverError:serverError
         }) ;

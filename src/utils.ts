@@ -1,69 +1,44 @@
 import { inspect } from "util";  // NOSONAR: no 'node:' prefix for webpack 5
 import { Stream } from "stream"; // NOSONAR: no 'node:' prefix for webpack 5
 
-import { $count, $defined, $isarray, $isfunction, $isint, $ismethod, $isproperty, $issafekey, $isstring, $length, $ok, $unsigned } from "./commons";
+import { $tounsigned } from "./commons";
+import { $count, $defined, $isarray, $isfunction, $isint, $issafekey, $isstring, $length, $ok, $strlen } from "./core";
 import { $HTML, $normspaces } from "./strings";
 import { FoundationHTMLEncoding } from "./string_tables";
-import { Nullable, TSDataLike } from './types';
+import { Nullable, TIMER_MAX_DELAY, TSDataLike, uint } from './types';
 import { __bytesFromDataLike } from "./data";
-import { $unit } from "./number";
 import { TSError } from "./tserrors";
 import { TSCharset } from "./tscharset";
+import { __unit } from "./unitcore";
+import * as __core from "./core";
+
+// module-local aliases of core helpers used in this file: direct bindings instead of
+// `(0, exports.$x)(…)` loads through the re-exports below (hot paths)
+const _inbrowser = __core.$inbrowser ;
 
 export const $noop = () => {} ;
 
-export enum TSBrowserOS {
-    notInBrowser,
-    unknownOS,
-    android,
-    iOS,
-    linux,
-    macOS,
-    tvOS,
-    windows
-} ;
-
-export function $browserOS(): TSBrowserOS {
-    if (!$defined(($browserOS as any).os)) {
-        let inb = false;
-        let bs = TSBrowserOS.notInBrowser;
-        try { inb = $defined(window) && ($defined(navigator) || !$isproperty(process, 'stdout') || !$ismethod(process?.stdout, 'write')); }
-        catch { inb = false; }
-        if (inb) {
-            bs = TSBrowserOS.unknownOS;
-            const agent = window.navigator.userAgent.toLowerCase();
-            if (agent.includes('win')) { bs = TSBrowserOS.windows; }
-            else if (agent.includes('android')) { bs = TSBrowserOS.android; }
-            else if (agent.includes('ipad') || agent.includes('iphone')) { bs = TSBrowserOS.iOS; }
-            else if (agent.includes('appletv')) { bs = TSBrowserOS.tvOS; }
-            else if (agent.includes('debian') || agent.includes('ubuntu') || agent.includes('centos') ||
-                agent.includes('fedora') || agent.includes('red hat') || agent.includes('suze') ||
-                agent.includes('linux')) { bs = TSBrowserOS.linux; } // we don't test for other linux of other unix
-            else if (agent.includes('mac')) { bs = TSBrowserOS.macOS; }
-        }
-        ($browserOS as any).os = bs;
-    }
-    return ($browserOS as any).os;
-}
-
-export function $inbrowser():boolean { return $browserOS() !== TSBrowserOS.notInBrowser ; }
+// browser detection helpers live in core.ts (a leaf module, also used by tserrors.ts)
+export { TSBrowserOS } from "./core";
+export const $browserOS: typeof __core.$browserOS = __core.$browserOS ;
+export const $inbrowser: typeof __core.$inbrowser = __core.$inbrowser ;
 
 export function $exit(errorCode?:number):never {
     if (!$isint(errorCode)) { errorCode = 0 ; }
     
-    if (!$inbrowser() && process && typeof process?.exit === 'function') {
+    if (!_inbrowser() && process && typeof process?.exit === 'function') {
         process.exit(errorCode!) ; // if it does not work, we throw an exception anyway
     }
     TSError.throw(`Premature exit with code ${errorCode}`, errorCode!) ;
 }
 
 export function $mark():number {
-    if (!$inbrowser() && process && typeof process?.hrtime === 'function') {
+    if (!_inbrowser() && process && typeof process?.hrtime === 'function') {
         const [seconds, nanoSeconds] = process!.hrtime() ;
         return seconds + nanoSeconds / 1000000000.0 ;
     }
-    else if (typeof window?.performance?.now === 'function') {
-        return window!.performance!.now() / 1000.0 ;
+    else if (typeof globalThis.performance?.now === 'function') { // no window in a worker or in QuickJS
+        return globalThis.performance.now() / 1000.0 ;
     }
     else {
         return Date.now() / 1000.0 ;
@@ -71,7 +46,7 @@ export function $mark():number {
 }
 
 export function $ellapsed(previousMark:number):string { 
-    return $unit($mark() - previousMark, {
+    return __unit($mark() - previousMark, {
         unitName:"second",
         unit:"s",
         decimalPlaces:3,
@@ -82,11 +57,13 @@ export function $ellapsed(previousMark:number):string {
 }
 
 export async function $sleep(ms:number) { 
+    if (ms > TIMER_MAX_DELAY) { TSError.throw(`$sleep(): delay must not exceed ${TIMER_MAX_DELAY} ms`, { delay:ms }) ; }
     const promise = new Promise(res => setTimeout(res, ms)) ; 
     await promise ;
 }
 
 export function $timeout(promise:Promise<any>, time:number, exception:any) : Promise<any> {
+	if (time > TIMER_MAX_DELAY) { TSError.throw(`$timeout(): time must not exceed ${TIMER_MAX_DELAY} ms`, { time:time }) ; }
 	let timer:any ;
 	return Promise.race([
 		promise, 
@@ -105,7 +82,7 @@ export async function $readStreamBuffer(stream:Nullable<Stream>):Promise<Buffer|
     }) ;
 }
 
-export function $inspect(v:any, level?:number) { return $inbrowser() ? _tsinspect(v, level) : _nodeInspect(v, level) ; }
+export function $inspect(v:any, level?:number) { return _inbrowser() ? _tsinspect(v, level) : _nodeInspect(v, level) ; }
 export function $insp(v:any, level?:number) { return _tsinspect(v, level) ; }
 
 // escape-letter -> ANSI sequence, indexed by char code (built once). See $term().
@@ -149,10 +126,10 @@ const FoundationTermAnsiSequences: (string | undefined)[] = (() => {
 })() ;
 
 export function $term(s: string, escapeChar: string = '&'): string {
-    if ($inbrowser()) { return $termclean(s, escapeChar); }
-    const fmtlen = $length(s);
+    if (_inbrowser()) { return $termclean(s, escapeChar); }
+    const fmtlen = $strlen(s);
     if (!fmtlen) { return ""; }
-    if ($length(escapeChar) !== 1 || escapeChar === '\x1b') { escapeChar = '&'; }
+    if ($strlen(escapeChar) !== 1 || escapeChar === '\x1b') { escapeChar = '&'; }
     if (!s.includes(escapeChar)) { return s; }    // nothing to interpret: hand back the source
 
     let ret = "" ;
@@ -176,9 +153,9 @@ function _termSequence(s: string, i: number, escapeChar: string): string {
 }
 
 export function $termclean(s: string, escapeChar: string = '&'): string {
-    const len = $length(s);
+    const len = $strlen(s);
     if (!len) { return ""; }
-    if ($length(escapeChar) !== 1 || escapeChar === '\x1b') { escapeChar = '&'; }
+    if ($strlen(escapeChar) !== 1 || escapeChar === '\x1b') { escapeChar = '&'; }
     if (!s.includes(escapeChar) && !s.includes('\x1b')) { return s; }    // no markup to strip
 
     let ret = "";
@@ -278,7 +255,7 @@ function _safeReviver(source:string, reviver?:JSONReviver, state?:{ revived:bool
 }
 
 export function $jsonstrip(source: Nullable<string>): string {
-    const len = $length(source);
+    const len = $strlen(source);
     if (!len) { return ''; }
 
     const s = source!;
@@ -405,7 +382,7 @@ class InspectNode {
     toString(): string {
         const prefix = InspectNode.__prefixString.slice(0, 2 * this.level);
         let s = $defined(this.id) ? `<ref *${this.id}> ` : '';
-        if ($length(this.type)) { s += this.type! + ' '; }
+        if ($strlen(this.type)) { s += this.type! + ' '; }
 
         s += this.left;
         let continued = false;
@@ -431,7 +408,7 @@ class InspectArrayNode extends InspectNode {
         const plen = 2 * this.level;
         const prefix = InspectNode.__prefixString.slice(0, plen);
         let s = $defined(this.id) ? `<ref *${this.id}> ` : '';
-        if ($length(this.type)) { s += this.type! + ' '; }
+        if ($strlen(this.type)) { s += this.type! + ' '; }
         s += this.left;
         let continued = false;
         for (let o of this.value) {
@@ -463,9 +440,10 @@ interface InspectContext {
 function _tsinspect(v: any, level: number = 10): string {
     const context: InspectContext = {
         nextId: 1,
-        max: Math.min($unsigned(level), 63) + 1,
+        // null or undefined: 10 ; negative or NaN: 0 ; floats are truncated ; Infinity or > 63: 63
+        max: Math.min($tounsigned(level, 10 as uint), 63) + 1,
         map: new Map<any, InspectNode>(),
-        requestedLevel: level,
+        requestedLevel: level ?? 10,
     };
     return _recursiveInspect(v, context, 0).toString();
 }
@@ -496,7 +474,7 @@ function _inspectObject(v: any, context: InspectContext, level: number): any {
     // too), so fall back to the stack (or name: message if the
     // stack was never captured — see TSError's stack-skip optimisation).
     if (v instanceof Error) {
-        return $inbrowser() ? (v.stack ?? `${v.name}: ${v.message}`) : inspect(v, false, context.requestedLevel);
+        return _inbrowser() ? (v.stack ?? `${v.name}: ${v.message}`) : inspect(v, false, context.requestedLevel);
     }
     const circularReference = context.map.get(v);
     if ($defined(circularReference)) {
@@ -530,6 +508,7 @@ function _inspectDictionary(v: any, context: InspectContext, level: number): any
         node.sepa = ' => ';
         node.type = `Map(${v.size})` ;
     }
+    else if (!$ok(v.constructor)) { node.type = '[Object: null prototype]' ; } // like node's inspect()
     else if (v.constructor.name !== 'Object') { node.type = v.constructor.name ; }
     context.map.set(v, node) ;
     const entries = $isfunction(v.entries) ? v.entries() : Object.entries(v);
@@ -550,14 +529,14 @@ FoundationHTMLEncodingExtended[12] = "<br/>"
 FoundationHTMLEncodingExtended[13] = "<br/>"
 
 function _logwriteterm(log: boolean, format: string, args: any[]) {
-    format = $length(format) ? $term(format) : '';
-    if (!$inbrowser()) {
+    format = $strlen(format) ? $term(format) : '';
+    if (!_inbrowser()) {
         if ($count(args)) { format += args.join(''); }
         if (log) { console.log(format); }
         else { process.stdout.write(format); }
         return ;
     }
-    const c: any = $isfunction(document?.getElementById) ? document!.getElementById("ftsconsole") : undefined;
+    const c: any = typeof document !== 'undefined' && $isfunction(document?.getElementById) ? document.getElementById("ftsconsole") : undefined; // no document in a worker or in QuickJS
     if ($ok(c)) { _writeHTMLConsole(c, log, format, args) ; }
     else {
         // WARNING: here $writeterm() and $logterm() are the same

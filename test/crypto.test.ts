@@ -1,6 +1,5 @@
 import { $isuuid, $ok } from "../src/commons";
 import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider } from "../src/crypto";
-import { $div } from "../src/number";
 import { TSTest } from "../src/tstester";
 import { UUIDv1, UUIDv4 } from "../src/types";
 import { TSCrypto } from "../src/tscrypto"
@@ -255,7 +254,7 @@ export const cryptoGroups = [
                 t.register(`str[${i}]`, s) ;
                 const enc = $encrypt(s, k, opts) ;
                 const n = i.toString(16) ;
-                const l = ($div(i,16)+1)*16 ;
+                const l = (Math.trunc(i/16)+1)*16 ;
                 if (t.expect(enc, "enc-"+n).filled()) {
                     t.expect(enc!.length/2, 'len-'+n).is(l)
                     const dec = $decrypt(enc!, k, opts) ;
@@ -354,7 +353,7 @@ export const cryptoGroups = [
             t.expect0(p1.length).is(16) ;
             let digits = 0, specials = 0, lowercases = 0 ;
             for (let i = 0 ; i < p1.length ; i++) {
-                const c = p1.charCodeAt(i) ;
+                const c = p1.codePointAt(i)! ;
                 if (c >= 0x61 && c <= 0x7A) { lowercases ++ ; }
                 else if (c >= 0x30 && c <= 0x39) { digits ++ ; }
                 else if ('!#$-_&*@()+/-=[]{}^:;,.'.includes(p1.charAt(i))) { specials ++ ; }
@@ -542,6 +541,26 @@ export const cryptoGroups = [
 
         group.unary("$slowhash unknown method throws", async (t) => {
             t.expect0(() => $slowhash('x', { method:'MD5' as any })).throws(/hashing method is unknown/) ;
+        }) ;
+
+        // golden values computed with the original if/else implementation of $slowhash(),
+        // to protect the method dispatch, the options handling and the error message
+        group.unary("$slowhash golden values (options, data output, encodings, errors)", async (t) => {
+            const hex = (d:string|Uint8Array) => Buffer.from(d as Uint8Array).toString('hex') ;
+            t.expect0($slowhash('', null)).is('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855') ;
+            t.expect1($slowhash('héllo €😀', { encoding:'utf8' })).is('5350f147c6ff4293fd01390ef97e6cdb1cf3ad691d5c47f77246262f59dd1003') ;
+            t.expect2($slowhash('héllo', { method:SHA1, encoding:'latin1' })).is('028db752c14604d624e8b1c121d600c427b8a3ba') ;
+            t.expect3(hex($slowhash('abc', { method:SHA1, dataOutput:true }))).is('a9993e364706816aba3e25717850c26c9cd0d89d') ;
+            t.expect4(hex($slowhash('abc', { method:SHA224, dataOutput:true }))).is('23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7') ;
+            t.expect5(hex($slowhash('abc', { method:SHA256, dataOutput:true }))).is('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') ;
+            t.expect6(hex($slowhash('abc', { method:SHA384, dataOutput:true }))).is('cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7') ;
+            t.expect7(hex($slowhash('abc', { method:SHA512, dataOutput:true }))).is('ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f') ;
+            t.expect8($slowhash(new Uint8Array([0, 255, 128]), { method:null, encoding:'utf8' })).is('f742b965f156c10374bc23aea96e3a8aff8facd6fc079defeaa30219ad86f211') ;
+            // only the exact method strings are accepted: no prototype keys, no String objects, no lowercase
+            t.expectA(() => $slowhash('x', { method:'toString' as any })).throws(/^\$slowHash\(\) : toString hashing method is unknown$/) ;
+            t.expectB(() => $slowhash('x', { method:'__proto__' as any })).throws(/^\$slowHash\(\) : __proto__ hashing method is unknown$/) ;
+            t.expectC(() => $slowhash('x', { method:new String('SHA1') as any })).throws(/^\$slowHash\(\) : SHA1 hashing method is unknown$/) ;
+            t.expectD(() => $slowhash('x', { method:'sha256' as any })).throws(/^\$slowHash\(\) : sha256 hashing method is unknown$/) ;
         }) ;
 
         group.unary("$decrypt from a TSData source (not an hexa string)", async (t) => {

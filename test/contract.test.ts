@@ -11,6 +11,10 @@ import { TSDate } from "../src/tsdate";
 import { TSInterval } from "../src/tsinterval";
 import { TSList } from "../src/tslist";
 import { TSRange } from "../src/tsrange";
+import { TSRangeSet } from "../src/tsrangeset";
+import { TSRect } from "../src/tsgeometry";
+import { TSPhoneNumber } from "../src/tsphonenumber";
+import { TSURL } from "../src/tsurl";
 import { TSTest } from "../src/tstester";
 import { Ascending, Descending, Same } from "../src/types";
 import { ForeignValues } from "./boundaries";
@@ -37,6 +41,14 @@ const cases:ContractCase[] = [
       a:new TSInterval(new TSDate(2024, 1, 1), new TSDate(2024, 2, 1)),
       equalToA:new TSInterval(new TSDate(2024, 1, 1), new TSDate(2024, 2, 1)),
       greaterThanA:new TSInterval(new TSDate(2024, 3, 1), new TSDate(2024, 4, 1)) },
+    // TSRangeSet.compare() is also a precedence order: the ordered pair must not overlap
+    { name:"TSRangeSet", a:new TSRangeSet([new TSRange(0, 3), new TSRange(5, 2)]), equalToA:new TSRangeSet([new TSRange(0, 3), new TSRange(5, 2)]),
+      greaterThanA:new TSRangeSet([new TSRange(10, 2)]) },
+    // TSRect.compare() orders by area first
+    { name:"TSRect",   a:new TSRect(0, 0, 2, 3),           equalToA:new TSRect(0, 0, 2, 3),           greaterThanA:new TSRect(0, 0, 4, 3) },
+    { name:"TSURL",    a:TSURL.url('https://a.test/x')!,   equalToA:TSURL.url('https://a.test/x')!,   greaterThanA:TSURL.url('https://b.test/x')! },
+    { name:"TSPhoneNumber", a:TSPhoneNumber.fromString('+33 1 23 45 67 89')!, equalToA:TSPhoneNumber.fromString('+33 (0)1 23 45 67 89')!,
+      greaterThanA:TSPhoneNumber.fromString('+33 6 12 34 56 78')! },
 ] ;
 
 export const contractGroups = TSTest.group("TSObject equality / comparison / clone contract", async (group) => {

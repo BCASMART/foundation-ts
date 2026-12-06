@@ -84,12 +84,18 @@ TSTest.group("Fusion tests", async (group) => {
     group.unary("the templates built from a plain array report an element which is not a byte under the called function", async(t) => {
         const nb = (fn:string) => (e:any) => e?.message === `${fn}: element #1 (300) is not a byte (an integer from 0 to 255).` ;
         const bad = [65, 300] as any ;
+        // like everywhere in the framework, a plain array holding an element which is not a byte throws a TSError
         t.expect0(() => TSFusionTemplate.fromData(bad)).throws(nb('TSDataTemplate.fromData()')) ;
         t.expect1(() => TSDataTemplate.fromData(bad)).throws(nb('TSDataTemplate.fromData()')) ;
         t.expect2(() => TSFusionTemplate.fromHTMLData(bad)).throws(nb('TSHTMLTemplate.fromHTMLData()')) ;
         t.expect3(() => new TSHTMLTemplate(bad)).throws(nb('new TSHTMLTemplate()')) ;
         t.expect4(() => new TSDataTemplate(bad, TSCharset.utf8Charset())).throws(nb('new TSDataTemplate()')) ;
         t.expect5(TSFusionTemplate.fromData([...Buffer.from('a{{b}}')] as any)).notnull() ; // a valid array is accepted
+        t.expect6(() => TSHTMLTemplate.fromHTMLData(bad)).throws(nb('TSHTMLTemplate.fromHTMLData()')) ;
+        // a string is array-like: its elements are not bytes
+        t.expect7(() => TSFusionTemplate.fromData('abc' as any)).throws((e:any) => e?.message === `TSDataTemplate.fromData(): element #0 ('a') is not a byte (an integer from 0 to 255).`) ;
+        // an empty source still gives null
+        t.expect8([TSFusionTemplate.fromData([] as any), TSFusionTemplate.fromData(null as any), TSHTMLTemplate.fromHTMLData([] as any)]).is([null, null, null]) ;
     }) ;
 
     group.unary("String untouched", async(t) => {
@@ -405,7 +411,7 @@ TSTest.group("Fusion — operators, params, constants", async (group) => {
         t.expect5(S('{{o.f(true)}}', { o:{ f:(b:any) => b === true ? 'T' : 'F' } }).r).is('T') ;
         t.expect6(S('{{o.f(NaN)}}', { o:{ f:(x:any) => Number.isNaN(x) ? 'NAN' : '?' } }).r).is('NAN') ;
         t.expect7(S('{{o.g(2,undefined)}}', { o:{ g:(a:number, b:any) => `${a}:${b}` } }).r).is('2:undefined') ;
-        t.expect8(S('{{o.f(PAST)}}', { o:{ f:(d:any) => (d?.isEqual && d.isEqual(TSDate.past())) ? 'ISPAST' : '?' } }).r).is('ISPAST') ;
+        t.expect8(S('{{o.f(PAST)}}', { o:{ f:(d:any) => (d?.isEqual && d.isEqual(TSDate.pastDate)) ? 'ISPAST' : '?' } }).r).is('ISPAST') ;
     }) ;
 
     group.unary('standard global functions (in nested form)', async (t) => {
@@ -879,7 +885,8 @@ TSTest.group("Fusion — 1.8.12 corrections", async (group) => {
         for (const [i, v] of [[1], new Set([1]), new Map([[1, 1]]), 'x', 1, {}].entries()) { t.expect(S(tpl, { l:v })[0], `full-${i}`).is('list') ; }
         const d = new Date(Date.UTC(2024, 4, 1, 10, 20, 0)) ;
         const local = S('{{d}}', { d })[0]! ;
-        t.expect0(/^2024-05-01T\d{2}:20:00[+-]\d{2}:\d{2}$/.test(local)).true() ;
+        // the local minutes are not 20 with a ½ or ¾ hour offset (eg. Asia/Kolkata, Pacific/Chatham)
+        t.expect0(/^2024-0[45]-\d{2}T\d{2}:\d{2}:00[+-]\d{2}:\d{2}$/.test(local)).true() ;
         t.expect1(new Date(local).getTime()).is(d.getTime()) ;            // the same instant
         t.expect2(S('{{d}}', { d:new Date(Date.UTC(2024, 4, 1, 10, 20, 0, 5)) })[0]!.includes(':00.005')).true() ;
         t.expect3(S('{{d.toISOString}}', { d })[0]).is('2024-05-01T10:20:00.000Z') ;

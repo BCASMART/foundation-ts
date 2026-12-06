@@ -8,6 +8,7 @@ import { TSTest } from '../src/tstester';
 import { Ascending, Descending, Same, TSEndianness, uint8 } from '../src/types';
 import { TSError } from '../src/tserrors';
 import { $hexadump, $inbrowser } from '../src/utils';
+import { $compare, $equal } from '../src/compare';
 
 export const mutableDataGroups = [
     TSTest.group("Testing TSData", async (group) => {
@@ -715,9 +716,41 @@ export const mutableDataGroups = [
             t.expect8(d.compare([1])).is(Ascending) ;                  // shorter but greater
             t.expect9(new TSData().compare([])).is(Same) ;
             t.expectA(new TSData().isEqual([])).true() ;
-            for (let i = 0 ; i < nonBytes.length ; i++) {
-                t.expect(d.isEqual(nonBytes[i]), `isEqual(nonBytes#${i})`).false() ;
-                t.expect(d.compare(nonBytes[i]), `compare(nonBytes#${i})`).undef() ;
+        }) ;
+
+        // 1.8.14: a comparison or a search with a plain array holding a non byte element throws a TSError,
+        // like every other method taking bytes (they returned false, undefined or -1)
+        group.unary('comparisons and searches with a malformed plain array throw a TSError', async (t) => {
+            const d = new TSData(Buffer.from([0, 1, 2])) ;
+            const empty = new TSData() ;
+            const desc = (v:any) => typeof v === 'string' ? `'${v}'` : String(v) ;
+            const calls:[string, (x:TSData, a:any) => any][] = [
+                ['TSData.isEqual()',       (x, a) => x.isEqual(a)],
+                ['TSData.isEqualToData()', (x, a) => x.isEqualToData(a)],
+                ['TSData.equals()',        (x, a) => x.equals(a)],
+                ['TSData.compare()',       (x, a) => x.compare(a)],
+                ['TSData.compareToData()', (x, a) => x.compareToData(a)],
+                ['TSData.includes()',      (x, a) => x.includes(a)],
+                ['TSData.indexOf()',       (x, a) => x.indexOf(a)],
+                ['TSData.lastIndexOf()',   (x, a) => x.lastIndexOf(a)],
+                ['TSData.startsWith()',    (x, a) => x.startsWith(a)],
+                ['TSData.endsWith()',      (x, a) => x.endsWith(a)],
+            ] ;
+            // negative, 256, 1.5, NaN, '1', null: at the start, at the end, in arrays of another length
+            const bads:[any[], number][] = [[[-1, 1, 2], 0], [[0, 1, 256], 2], [[0, 1.5, 2], 1], [[Number.NaN], 0],
+                                             [['1', 1, 2], 0], [[0, 1, null], 2], [[0, 1, 2, 256], 3], [[9, 300], 1]] ;
+            for (const [fn, call] of calls) {
+                for (let i = 0 ; i < bads.length ; i++) {
+                    const [a, at] = bads[i] ;
+                    t.expect(() => call(d, a), `${fn} #${i}`).throws(nb(fn, at, desc(a[at]))) ;
+                    t.expect(() => call(empty, a), `${fn} empty #${i}`).throws(nb(fn, at, desc(a[at]))) ; // even on an empty data
+                }
+                // valid arrays and null do not throw
+                t.expect(call(d, [0, 1, 2]), `${fn} valid`).OK() ;
+                for (let i = 0 ; i < nonBytes.length ; i++) {
+                    t.expect(() => call(d, nonBytes[i]), `${fn} nonBytes#${i}`).throws((e:any) => e instanceof TSError) ;
+                }
+                t.expect(() => call(d, null), `${fn} null`).doesNotThrow() ;
             }
         }) ;
 
@@ -737,10 +770,10 @@ export const mutableDataGroups = [
 
         group.unary('compareToData() / isEqualToData() no longer truncate the elements of an array', async (t) => {
             const d = new TSData(Buffer.from([0, 1, 2])) ;
-            const truncated:any[] = [[256, 1, 2], [0, 1, 258], [-256, 1, 2], [0, 1, 2.7], ['0', 1, 2]] ; // they were Same / true
+            const truncated:any[] = [[256, 1, 2], [0, 1, 258], [-256, 1, 2], [0, 1, 2.7], ['0', 1, 2]] ; // they were Same / true (undefined / false in 1.8.13)
             for (let i = 0 ; i < truncated.length ; i++) {
-                t.expect(d.compareToData(truncated[i]), `compareToData(truncated#${i})`).undef() ;
-                t.expect(d.isEqualToData(truncated[i]), `isEqualToData(truncated#${i})`).false() ;
+                t.expect(() => d.compareToData(truncated[i]), `compareToData(truncated#${i})`).throws((e:any) => e instanceof TSError) ;
+                t.expect(() => d.isEqualToData(truncated[i]), `isEqualToData(truncated#${i})`).throws((e:any) => e instanceof TSError) ;
             }
             t.expect0(d.compareToData([0, 1, 2] as uint8[])).is(Same) ;
             t.expect1(d.isEqualToData([0, 1, 2] as uint8[])).true() ;
@@ -773,14 +806,14 @@ export const mutableDataGroups = [
             t.expectB(new TSData([0, 255] as uint8[]).toArray()).is([0, 255]) ;
         }) ;
 
-        group.unary('searches with a plain array never throw', async (t) => {
+        group.unary('searches with a plain array (a non byte element throws)', async (t) => {
             const d = new TSData(Buffer.from([1, 2, 3])) ;
             t.expect0(d.includes([2, 3] as uint8[])).true() ;
-            t.expect1(d.includes([2, 259] as any)).false() ;           // 259 used to be searched as 3
-            t.expect2(d.indexOf([258] as any)).is(-1) ;
-            t.expect3(d.lastIndexOf([2.5] as any)).is(-1) ;
-            t.expect4(d.startsWith([1, 258] as any)).false() ;
-            t.expect5(d.endsWith([2, '3'] as any)).false() ;
+            t.expect1(() => d.includes([2, 259] as any)).throws(nb('TSData.includes()', 1, '259')) ;  // 259 used to be searched as 3, then not found (1.8.13)
+            t.expect2(() => d.indexOf([258] as any)).throws(nb('TSData.indexOf()', 0, '258')) ;
+            t.expect3(() => d.lastIndexOf([2.5] as any)).throws(nb('TSData.lastIndexOf()', 0, '2.5')) ;
+            t.expect4(() => d.startsWith([1, 258] as any)).throws(nb('TSData.startsWith()', 1, '258')) ;
+            t.expect5(() => d.endsWith([2, '3'] as any)).throws(nb('TSData.endsWith()', 1, "'3'")) ;
             t.expect6(d.endsWith([2, 3] as uint8[])).true() ;
             t.expect7(d.indexOf([2, 3] as uint8[])).is(1) ;
             // an Uint8Array which is not a Buffer (the browsers Buffer only searched Buffers): it used to throw there
@@ -788,6 +821,63 @@ export const mutableDataGroups = [
             t.expect9(d.indexOf(new Uint8Array([3]))).is(2) ;
             t.expectA(d.lastIndexOf(new Uint8Array([1, 2]))).is(0) ;
             t.expectB(d.includes(new Uint8Array([3, 1]))).false() ;
+        }) ;
+        group.unary('TSEndianness is frozen (1.8.14)', async (t) => {
+            t.expect0(Object.isFrozen(TSEndianness)).true() ;
+            t.expect1(() => { (TSEndianness as any).LE = false ; }).toThrow((e:any) => e instanceof TypeError) ;
+            t.expect2([TSEndianness.LE, TSEndianness.BE]).is([true, false]) ;
+            const d = new TSData(Buffer.from([1, 2, 3, 4])) ;
+            t.expect3(d.readUInt32LE(0)).is(0x04030201) ;
+            t.expect4(d.readUInt32BE(0)).is(0x01020304) ;
+        }) ;
+
+        group.unary('isEqual() and compare() with a DataView, an Uint8ClampedArray or a SharedArrayBuffer (1.8.14)', async (t) => {
+            const d = new TSData(Buffer.from([1, 2, 3])) ;
+            const e = new TSData(64) ;                                  // the length is used, not the capacity
+            e.appendBytes(Buffer.from([1, 2, 3])) ;
+            const backing = Uint8Array.from([9, 1, 2, 3, 9]).buffer ;
+            const others:[string, any, any, any, any][] = [
+                // name, equal, prefix, different (greater), longer
+                ['DataView', new DataView(backing, 1, 3), new DataView(backing, 1, 2), new DataView(Uint8Array.from([1, 2, 4]).buffer), new DataView(backing, 1, 4)],
+                ['Uint8ClampedArray', Uint8ClampedArray.from([1, 2, 3]), new Uint8ClampedArray(backing, 1, 2), Uint8ClampedArray.from([1, 2, 4]), new Uint8ClampedArray(backing, 1, 4)],
+            ] ;
+            if (typeof SharedArrayBuffer === 'function') {
+                const sab = (bytes:number[]) => { const s = new SharedArrayBuffer(bytes.length) ; new Uint8Array(s).set(bytes) ; return s ; }
+                others.push(['SharedArrayBuffer', sab([1, 2, 3]), sab([1, 2]), sab([1, 2, 4]), sab([1, 2, 3, 9])]) ;
+            }
+            for (const [name, equal, prefix, greater, longer] of others) {
+                for (const x of [d, e]) {
+                    t.expect(x.isEqual(equal), `${name} isEqual(equal)`).true() ;
+                    t.expect(x.compare(equal), `${name} compare(equal)`).is(Same) ;
+                    t.expect(x.isEqualToData(equal), `${name} isEqualToData(equal)`).true() ;
+                    t.expect(x.compareToData(equal), `${name} compareToData(equal)`).is(Same) ;
+                    t.expect(x.isEqual(prefix), `${name} isEqual(prefix)`).false() ;
+                    t.expect(x.compare(prefix), `${name} compare(prefix)`).is(Descending) ;
+                    t.expect(x.isEqual(greater), `${name} isEqual(greater)`).false() ;
+                    t.expect(x.compare(greater), `${name} compare(greater)`).is(Ascending) ;
+                    t.expect(x.isEqual(longer), `${name} isEqual(longer)`).false() ;
+                    t.expect(x.compare(longer), `${name} compare(longer)`).is(Ascending) ;
+                    // through $equal() and $compare(), in both orders
+                    t.expect($equal(x, equal) && $equal(equal, x), `${name} $equal()`).true() ;
+                    t.expect([$compare(x, equal), $compare(equal, x)], `${name} $compare(equal)`).is([Same, Same]) ;
+                    t.expect([$compare(x, prefix), $compare(prefix, x)], `${name} $compare(prefix)`).is([Descending, Ascending]) ;
+                    t.expect([$compare(x, greater), $compare(greater, x)], `${name} $compare(greater)`).is([Ascending, Descending]) ;
+                    t.expect($equal(x, greater) || $equal(greater, x), `${name} $equal(greater)`).false() ;
+                }
+            }
+            // the empty containers
+            const z = new TSData() ;
+            t.expect0(z.isEqual(new DataView(new ArrayBuffer(0)))).true() ;
+            t.expect1(z.compare(new Uint8ClampedArray(0))).is(Same) ;
+            t.expect2(d.isEqual(new DataView(backing, 1, 0))).false() ;
+            // the non byte containers remain not equal and not comparable
+            t.expect3([d.isEqual(Uint16Array.from([1, 2, 3])), d.isEqual({}), d.isEqual('abc'), d.isEqual(null), d.isEqual(undefined)]).is([false, false, false, false, false]) ;
+            t.expect4([d.compare(Uint16Array.from([1, 2, 3])), d.compare({}), d.compare('abc'), d.compare(null)]).is([undefined, undefined, undefined, undefined]) ;
+            t.expect5(d.isEqualToData(null)).false() ;
+            t.expect6(d.compareToData(undefined)).is(undefined) ;
+            // a malformed plain array still throws
+            t.expect7(() => d.isEqual([1, 2, 256])).toThrow((err:any) => err instanceof TSError) ;
+            t.expect8(() => d.compare([1, 2.5])).toThrow((err:any) => err instanceof TSError) ;
         }) ;
     })
 ] ;

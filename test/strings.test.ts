@@ -1,4 +1,4 @@
-import { $ascii, $asciifs, $camelCase, $capitalize, $firstcap, $ftrim, $HTML, $left, $lines, $ltrim, $normspaces, $right, $rtrim, $snakeCase, $strictascii, $titleCase, $trim } from "../src/strings";
+import { $ascii, $asciifs, $camelCase, $capitalize, $firstcap, $ftrim, $HTML, $left, HTMLContent, $lines, $ltrim, $normspaces, $right, $rtrim, $snakeCase, $strictascii, $titleCase, $trim } from "../src/strings";
 import { FoundationNewLines, FoundationWhiteSpaces } from "../src/string_tables";
 import { TSTest } from "../src/tstester";
 import { $transliterate } from "../src/transliteration";
@@ -284,6 +284,44 @@ export const stringGroups = [
             t.expectJ($HTML("a\nb\r\nc")).is("a\nb\r\nc") ;                   // line breaks are kept (only the console of $logterm() converts them)
             t.expectE("<b>".toHTML()).is("&lt;b&gt;") ;
         }) ;
+
+        // HTMLContent does not extend String anymore (it put String.prototype in the slow
+        // dictionary mode in V8): it holds the HTML text and gives it back by every conversion
+        group.unary("HTMLContent class and String.toHTMLContent()", async(t) => {
+            // [source, toHTML()] : the same outputs as the former HTMLContent extending String
+            const outputs:[string, string][] = [
+                ["", ""],
+                ["plain text", "plain text"],
+                [`<a href="x">R&D</a>`, `<a href="x">R&D</a>`],
+                ["l'été <b>à</b> 5 €", "l'&eacute;t&eacute; <b>&agrave;</b> 5 &#8364;"],
+                ["&amp; &lt; &#8364;", "&amp; &lt; &#8364;"],
+                [`emoji ${String.fromCodePoint(0x1F600)}x`, "emoji &#128512;x"],
+                [`<p class='q'>"quoted"</p>`, `<p class='q'>"quoted"</p>`],
+                ["a\nb\r\nc\t", "a\nb\r\nc\t"],
+                ["\u00a0\u00ff\u0100", "&nbsp;&yuml;&#256;"],
+            ] ;
+            t.expect0(outputs.map(([src]) => new HTMLContent(src).toHTML())).is(outputs.map(([, html]) => html)) ;
+            t.expect1(outputs.map(([src]) => src.toHTMLContent().toHTML())).is(outputs.map(([, html]) => html)) ;
+
+            const h = "<b>R&D</b>".toHTMLContent() ;
+            t.expect2(h instanceof HTMLContent).true() ;
+            t.expect3((h as any) instanceof String).false() ;        // breaking change of 1.8.14
+            t.expect4(h.html).is("<b>R&D</b>") ;
+            t.expect5(h.toString()).is("<b>R&D</b>") ;
+            t.expect6(h.valueOf()).is("<b>R&D</b>") ;
+            t.expect7('<p>' + h + '</p>').is("<p><b>R&D</b></p>") ;
+            t.expect8(`<p>${h}</p>`).is("<p><b>R&D</b></p>") ;
+            t.expect9(String(h)).is("<b>R&D</b>") ;
+            t.expectA(JSON.stringify({ h })).is('{"h":"<b>R&D</b>"}') ;
+            t.expectB(h.length).is(10) ;
+            t.expectC(new HTMLContent().html).is("") ;
+            t.expectD(h.isEqual(new HTMLContent("<b>R&D</b>"))).true() ;
+            t.expectE(h.isEqual("<b>R&D</b>")).false() ;             // a string is a text, not an HTML content
+            t.expectF(h.compare(new HTMLContent("<c>"))).is(-1) ;
+            t.expectG(h.compare(new HTMLContent("<b>R&D</b>"))).is(0) ;
+            t.expectH(h.compare("<b>R&D</b>")).undef() ;
+            t.expectI(h.toArray()).is([h]) ;
+        }) ;
     }),
     TSTest.group("$ascii() and such group", async (group) => {
         const S1 = "Texte accentué avec ça et c'est shön";
@@ -335,6 +373,25 @@ export const stringGroups = [
             t.expect2($ltrim('  𐘀x')).is('𐘀x') ;
             t.expect3($rtrim('x𐘀  ')).is('x𐘀') ;
             t.expect4($lines('a😀\r\nb😀\n😀')).is(['a😀', 'b😀', '😀']) ;
+        }) ;
+
+        // $left() and $right() count code points: surrogate pairs are never cut, lone surrogates count for one character
+        group.unary("$left() and $right() with astral characters and lone surrogates", async t => {
+            const hi = '\uD83D', lo = '\uDE00' ;
+            t.expect0($left('😀a😀', 1)).is('😀') ;
+            t.expect1($left('😀a😀', 2)).is('😀a') ;
+            t.expect2($right('😀a😀', 1)).is('😀') ;
+            t.expect3($right('😀a😀', 2)).is('a😀') ;
+            t.expect4($right('a😀😀', 2)).is('😀😀') ;
+            t.expect5($left(hi+'ab', 1)).is(hi) ;
+            t.expect6($right('ab'+lo, 1)).is(lo) ;
+            t.expect7($right('ab'+hi, 1)).is(hi) ;
+            t.expect8($left(lo+hi+'a', 2)).is(lo+hi) ;              // reversed pair: two lone surrogates
+            t.expect9($right('a'+lo+hi, 2)).is(lo+hi) ;
+            t.expectA($right(hi+'😀', 1)).is('😀') ;
+            t.expectB($right(hi+'😀', 2)).is(hi+'😀') ;
+            t.expectC($left('😀'+lo, 1)).is('😀') ;
+            t.expectD($right('😀'+lo, 2)).is('😀'+lo) ;
         }) ;
 
     })

@@ -1,8 +1,9 @@
-import { $array, $count, $email, $int, $intornull, $isarray, $isbool, $isdate, $isemail, $isfunction, $isint, $isiterable, $ismethod, $isnumber, $isobject, $isodate, $issafekey, $isstring, $isunsigned, $isurl, $isuuid, $iswhitespace, $json, $jsonobj, $keys, $length, $lengthin, $objectcount, $ok, $string, $strings, $toint, $tounsigned, $unsigned, $unsignedornull, $url, $UUID, $value, $valueornull, $valueorundefine } from "./commons";
+import { $array, $email, $int, $intornull, $isdate, $isemail, $isodate, $isurl, $isuuid, $json, $jsonobj, $keys, $lengthin, $objectcount, $string, $strings, $toint, $tounsigned, $unsigned, $unsignedornull, $url, $UUID } from "./commons";
+import { $count, $inbrowser, $isarray, $isbool, $isfunction, $isint, $isiterable, $ismethod, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $iswhitespace, $length, $ok, $strlen, $value, $valueornull, $valueorundefine } from "./core";
 import { $bytescompare, $bytesequal, $compare, $datecompare, $equal, $numcompare, $setequal, $unorderedEqual } from "./compare";
 import { $bufferFromArrayBuffer, $bufferFromBytes, $uint8ArrayFromBytes, $uint8ArrayFromDataLike, $arrayBufferFromBytes, $decodeBase64, $encodeBase64 } from "./data"
 import { $timeBetweenDates } from "./date"
-import { $bytes, $div, $fpad, $fpad2, $fpad3, $fpad4, $icast, $meters, $round } from "./number";
+import { $bytes, $div, $fpad, $fpad2, $fpad3, $fpad4, $meters, $round } from "./number";
 import { $ascii, $capitalize, $firstcap, $HTML, $left, $lines, $ltrim, $normspaces, $right, $rtrim, $trim } from "./strings";
 import { $dayisvalid, $dayOfWeekFromTimestamp, $dayOfYear, $hourFromTimestamp, $insettimestamp, $isleap, $minuteFromTimestamp, $secondFromTimestamp, $timeisvalid, $timestamp, $timestampWithoutTime, $weekOfYear, TSDate } from "./tsdate";
 import { TSDefaults, $tmp, $locales, $country, $language, $currency, $default } from "./tsdefaults";
@@ -10,9 +11,10 @@ import { TSError } from "./tserrors";
 import { TSFusionProcedure, TSFusionTemplate } from "./tsfusion";
 import { $iscollection } from "./tsobject";
 import { Bytes, Nullable, TSDictionary } from "./types";
-import { $inbrowser, $insp, $inspect, $stack, $term, $termclean } from "./utils";
+import { $insp, $inspect, $stack, $term, $termclean } from "./utils";
 import { $declareMethods } from "./object";
 
+/** @internal */
 export enum TSFusionContextType {
     Local = 'local',           // path aplying to local context
     Global = 'global',         // path applying to global context
@@ -22,6 +24,7 @@ export enum TSFusionContextType {
     User = 'user'              // path to global context with a user defined variable
 } ;
 
+/** @internal */
 export enum TSFusionNodeType {
     Root = 'root',
     Data = 'data',
@@ -31,10 +34,11 @@ export enum TSFusionNodeType {
     Enumeration = 'enumeration-variable'
 }
 
-
 export interface TSFusionEnumeration {
     fusionEnumeration():any[] ;
 }
+
+/** @internal */
 export interface TSFusionOptions {
     globalContext?:TSDictionary | null ;
     procedures?:TSDictionary<TSFusionProcedure> | null ;
@@ -45,6 +49,7 @@ export interface TSFusionOptions {
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 
+/** @internal */
 export class TSFusionTreeNode {
     type:TSFusionNodeType ;
     value?:string|Bytes  ;
@@ -90,7 +95,7 @@ export class TSFusionTreeNode {
 
     public pushVariable(name:string, type:TSFusionNodeType, contextType:TSFusionContextType, parameters?:any[]):TSFusionTreeNode {
         if (this.type === TSFusionNodeType.Data) { TSError.throw('Impossible to add subnode to a text FusionTreeNode', { text:this.value} ) ; }
-        if (!$length(name)) { TSError.throw(`Impossible to add an unamed fusion variable to ${this.label} variable.`)}
+        if (!$strlen(name)) { TSError.throw(`Impossible to add an unamed fusion variable to ${this.label} variable.`)}
         if (type === TSFusionNodeType.Root || type === TSFusionNodeType.Data) {
             TSError.throw(`Impossible to add fusion variable '${name}' as a ${type} variable`, { name:name, type:type } ) ;
         }
@@ -103,11 +108,12 @@ export class TSFusionTreeNode {
         return node ;
     }
 
-    public fusion(template:TSFusionTemplate, data:any, options:TSFusionOptions = {}):boolean {
+    public fusion(template:TSFusionTemplate, data:any, options?:Nullable<TSFusionOptions>):boolean {
 
         if (this.type !== TSFusionNodeType.Root) { 
             TSError.throw('Impossible invoque fusion() method on non-root FusionNodeType', { label:this.label, type:this.type } ) ; 
         }
+        if (!$ok(options)) { options = {}; }
         try {
             
             const callerContext = $ok(options.globalContext) ? options.globalContext! : {} ;
@@ -138,7 +144,7 @@ export class TSFusionTreeNode {
                     $numcompare, $datecompare, $bytescompare, $compare, $bytesequal, $equal, $setequal, $unorderedEqual,
                     $bufferFromArrayBuffer, $bufferFromBytes, $uint8ArrayFromBytes, $uint8ArrayFromDataLike, $arrayBufferFromBytes, $decodeBase64, $encodeBase64,
                     $timeBetweenDates,
-                    $div, $icast, $round, $fpad, $fpad2, $fpad3, $fpad4, $bytes, $meters,
+                    $div, $round, $fpad, $fpad2, $fpad3, $fpad4, $bytes, $meters,
                     $ascii, $trim, $rtrim, $ltrim, $left, $right, $lines, $firstcap, $capitalize, $normspaces, $HTML,
                     $isleap, $dayisvalid, $timeisvalid, $timestamp, $secondFromTimestamp, $minuteFromTimestamp, $hourFromTimestamp, $timestampWithoutTime, $dayOfYear, $dayOfWeekFromTimestamp, $weekOfYear, $insettimestamp,
                     $tmp, $locales, $country, $language, $currency, $default,
@@ -216,7 +222,7 @@ export class TSFusionTreeNode {
     // value returned by the procedure named by this node (eg. {{*name}}). The procedure receives
     // the local context of the current level of the template (the one used to search the keys)
     private _procedureValue(run:FusionRun, stack:any[], localStack:TSDictionary[], systemContext:TSDictionary):any {
-        if (this._pathCache?.length !== 1 || !$length(this.value as string)) {
+        if (this._pathCache?.length !== 1 || !$strlen(this.value as string)) {
             run.errors?.push(`!ERROR!: Malformed procedure name ${this.value}() (undefined, empty or with '.' character in it)`) ;
             return undefined ;
         }

@@ -1,45 +1,28 @@
-import { $isint, $isunsigned, $length, $ok } from "./commons";
-import { $ftrim } from "./strings";
-import { TSLeafInspect } from "./tsobject";
-import { Resp } from "./tsrequest";
-import { Nullable, TSDictionary } from "./types";
-import { $inbrowser } from "./utils";
+import { $ftrim, $inbrowser, $isint, $isunsigned, $ok, $strlen } from "./core";
+import type { TSLeafInspect } from "./tsobject";
+import { Nullable, Resp, TSDictionary } from "./types";
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 
-// Built once, lazily, on first use rather than at module top level : tserrors
-// and tsrequest import each other (TSError/TSUniqueError <- Resp), so an eager
-// Object.values(Resp) here can run before tsrequest.ts has finished evaluating
-// Resp, if something requires tserrors/tsrequest before commons has already
-// pulled the whole graph in — Object.values(undefined) then throws. Deferring
-// the computation to first call sidesteps the load-order hazard entirely,
-// since nothing invokes it during synchronous module evaluation.
-//
 // Object.values() on a numeric TS enum returns both the forward (name ->
 // number) and reverse (number -> name) mappings, so a bare
 // Object.values(Resp).includes(x) call re-walks and re-allocates that mixed
-// array every time. Filter down to the numeric half once and query a Set.
-let _respValues:Set<number>|undefined = undefined ;
+// array every time. Filter down to the numeric half once and query a Set, built at load
+// time: Resp lives in the leaf module types.ts, which is fully evaluated before this module.
+const _respValues:ReadonlySet<number> = new Set<number>(Object.values(Resp).filter(v => typeof v === 'number') as number[]) ;
 // the error code (3rd argument, or 2nd one) of a TSError construction is a Resp code
 function _isRespCodeError(args:IArguments):boolean {
     const n = args.length ;
     let candidateCode:number|undefined = undefined ;
     if (n >= 3 && typeof args[2] === 'number') { candidateCode = args[2] ; }
     else if (n >= 2 && typeof args[1] === 'number') { candidateCode = args[1] ; }
-    return typeof candidateCode === 'number' && _respValueSet().has(candidateCode) ;
-}
-
-function _respValueSet():Set<number> {
-    if (!_respValues) { // NOSONAR: more readable like that
-        _respValues = new Set<number>(Object.values(Resp).filter(v => typeof v === 'number') as number[]) ; 
-    }
-    return _respValues ;
+    return typeof candidateCode === 'number' && _respValues.has(candidateCode) ;
 }
 
 // true for any value that is a legit HTTP status code known to Resp. Used both
 // to validate TSError.status and to decide whether a TSError is an expected
 // HTTP-status outcome (see the constructor : those skip stack capture).
-export function $isRespCode(v:Nullable<number>):v is Resp { return $ok(v) && _respValueSet().has(v!) ; }
+export function $isRespCode(v:Nullable<number>):v is Resp { return $ok(v) && _respValues.has(v!) ; }
 
 export class TSUniqueError extends Error implements TSLeafInspect {
 	private static __timeoutInstance:TSUniqueError ;
@@ -97,7 +80,7 @@ export class TSError extends Error implements TSLeafInspect {
     public static assert(condition:boolean, message:string, errorCode:Nullable<number>, info:Nullable<TSDictionary>):void ;
     public static assert(condition:boolean, ...rest:any[]):void {
         if (condition) { return ; }
-        const message = $length(rest[0]) ? rest[0] as string : `${this.name}.assert() did fail` ;
+        const message = $strlen(rest[0]) ? rest[0] as string : `${this.name}.assert() did fail` ;
         switch (rest.length) {
             case 0: case 1: throw new this(message) ;
             case 2:         throw new this(message, rest[1]) ;
@@ -154,7 +137,7 @@ export class TSError extends Error implements TSLeafInspect {
     { return $isRespCode(this._errorCode) ? this._errorCode as Resp : Resp.InternalError ; }
 
     public set status(s:Resp)
-    { if (_respValueSet().has(s)) { this._errorCode = s ; } }
+    { if (_respValues.has(s)) { this._errorCode = s ; } }
 
     public entries(): [string, any][] { return Object.entries({ name:this.name, errorCode:this.errorCode, message:this.message, info:this.info}) ; }
 

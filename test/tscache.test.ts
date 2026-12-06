@@ -349,6 +349,24 @@ export const cacheGroups = TSTest.group("TSCache", async (group) => {
         t.expectC(load.cache.has('a')).true() ;
     }) ;
 
+    group.unary("clear() while onEvict() changes the cache (1.8.14)", async(t) => {
+        const log:string[] = [] ;
+        const c:TSCache<string, number> = new TSCache<string, number>({ maxCount:2, onEvict:(k, _v, r) => {
+            log.push(`${k}:${r}`) ;
+            if (k === 'a' && r === 'deleted') { c.set('x', 0) ; c.set('y', 0) ; } // 'b' is evicted by the second set()
+        }}) ;
+        c.set('a', 1) ; c.set('b', 2) ;
+        c.clear() ;
+        t.expect0(log).is(['a:deleted', 'b:evicted']) ; // 'b' is not removed a second time
+        t.expect1(c.size).is(2) ;
+        t.expect2(c.totalSize).is(2) ;
+        t.expect3([...c.keys()]).is(['x', 'y']) ;
+        c.clear() ;
+        t.expect4(c.size).is(0) ;
+        t.expect5(c.totalSize).is(0) ;
+        t.expect6(log).is(['a:deleted', 'b:evicted', 'x:deleted', 'y:deleted']) ;
+    }) ;
+
     group.unary("invalid options", async(t) => {
         t.expect0(() => new TSCache({ ttl:-1 })).throws() ;
         t.expect1(() => new TSCache({ maxCount:0 })).throws() ;

@@ -1,5 +1,5 @@
 import { $map } from "./array";
-import { $count, $isfunction, $ok } from "./commons";
+import { $count, $isfunction, $ok } from "./core";
 import { Nullable } from "./types";
 import { $ellapsed, $inspect, $logterm, $mark, $writeterm } from "./utils";
 

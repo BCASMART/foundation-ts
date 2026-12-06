@@ -1,4 +1,6 @@
-import { TSTester } from '../src/tstester'
+import { TSTester, TSTestGroup } from '../src/tstester'
+import { readdirSync } from 'fs' ; // NOSONAR: no 'node:' prefix, like the library
+import { join } from 'path' ;     // NOSONAR: idem
 
 let args = process.argv.slice(2) ;
 
@@ -55,6 +57,9 @@ import { objectGroups } from './object.test';
 import { coupleGroups } from './tscouple.test';
 import { listGroups } from './tslist.test';
 import { cacheGroups } from './tscache.test';
+import { roundTripGroups } from './roundtrip.test';
+import { fuzzGroups } from './fuzz.test';
+import { edgeGroups } from './edges.test';
 import { charsetGroups } from './tscharset.test';
 import { contractGroups } from './contract.test';
 
@@ -95,24 +100,32 @@ tester.addGroups(objectGroups,      "objects") ;
 tester.addGroups(coupleGroups,      "couples") ;
 tester.addGroups(listGroups,        "lists") ;
 tester.addGroups(cacheGroups,       "cache") ;
+tester.addGroups(roundTripGroups,   "roundtrips") ;
+tester.addGroups(fuzzGroups,        "fuzz") ;
+tester.addGroups(edgeGroups,        "edges") ;
 tester.addGroups(charsetGroups,     "charsets") ;
 tester.addGroups(contractGroups,    "contract") ;
 
 tester.addGroup("Testing tester system itself", async (group) => {
-    const setA = new Set(tester.names) ;
-    const setB = new Set([
-        "commons", "strings", "numbers", "arrays",
-        "compare", "countries", "crypto", "dates", "decorators",
-        "defaults", "env", "intervals", "ranges", "ranges",
-        "requests", "server", "utils", "data", "url",
-        "colors", "geometry", "qualifiers", "errors", "mapset",
-        "fs", "fusion", "phones", "parser", "internals",
-        "objects", "couples", "lists", "cache", "charsets", "contract"]) ;
     const date = new TSDate() ;
     
+    // every test file is loaded and all the groups it exports are run. The names of the groups used to be
+    // listed here by hand, with their count: a new test file which was not added here failed silently
     group.unary("tests list", async (t) => {
-        t.expect0(tester.names.length).is(34) ;
-        t.expect1(setA).is(setB) ;
+        const runners = new Set(['index.test.js', 'jsdom.test.js', 'browser.test.js']) ;
+        const files = readdirSync(__dirname).filter(f => f.endsWith('.test.js') && !runners.has(f)) ;
+        t.expect0(files.length > 30).true() ;
+        t.expect1(files.filter(f => !require.cache[join(__dirname, f)])).is([]) ;          // not imported by this file
+        const run = new Set(tester.groups) ;
+        const notRun:string[] = [] ;
+        for (const f of files) {
+            for (const [name, v] of Object.entries(require.cache[join(__dirname, f)]?.exports ?? {})) {
+                for (const g of (Array.isArray(v) ? v : [v])) {
+                    if (g instanceof TSTestGroup && !run.has(g)) { notRun.push(`${f}: ${name}`) ; }
+                }
+            }
+        }
+        t.expect2(notRun).is([]) ;                                                         // imported but not added
     }) ;
     
     group.unary("t.expect(...).empty()", async (t) => {

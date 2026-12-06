@@ -1,13 +1,13 @@
-import { $count, $length, $ok, $value, $valueornull } from './commons';
-import { $fpad3 } from './number';
+import { $count, $fpad3, $ftrim, $ok, $strlen, $value, $valueornull } from './core';
 import { $continentName, $language, Locales, TSDefaults } from './tsdefaults';
 import { TSClone, TSLeafInspect, TSObject } from './tsobject';
 import { Comparison, continent, Countries, country, currency, language, Languages, Nullable, Same, StringTranslation } from './types';
 import countriesList from './countries.json'
 import { $compare } from './compare';
-import { $ascii, $ftrim } from './strings';
+import { $ascii } from './strings';
 import { PhonePlan, PhonePlanInfo } from './tsphonenumber';
 import { TSError } from './tserrors';
+import { $deepFreeze, $freeze } from './object';
 
 /**
  *  WARNING ABOUT countries.json
@@ -22,6 +22,9 @@ import { TSError } from './tserrors';
 
  const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 
+// a country or a country code (alpha-2, alpha-3 or numeric), as TSCountry.country() accepts it
+export type TSCountryLike = TSCountry | string | number ;
+
 export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     private static __countriesMap:Map<string, TSCountry> ;
     private static __countriesAlpha2Map:Map<country, string> ;
@@ -31,8 +34,8 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     private static __dialCodeMap:Map<string, Array<TSCountry>> ;
     private static readonly __EULocale:Locales = {
         language:Languages.en,
-        names: { fr: "anglais", en: "english", de: "englisch", it: "inglese", es: "inglés", pt: "inglês", nl:"Engels", el:"αγγλικά" },
-        months:["January", "February", "March", "April", "May", "June", "July", "August", "Septembre", "Octobre", "Novembre", "Decembre"],
+        names: { fr: "anglais", en: "english", de: "Englisch", it: "inglese", es: "inglés", pt: "inglês", nl:"Engels", el:"αγγλικά" },
+        months:["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
         shortMonths:["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
         days:["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
         shortDays:["Sun.", "Mon.", "Tue.", "Wed.", "Thu.", "Fri.", "Sat."],
@@ -46,7 +49,7 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
         timeFormat:"%H:%M:%S",
         partialTimeFormat:"%H:%M",
         ampm: ['AM', 'PM'],
-        continentNames:{ 'AF': 'Africa', 'AN': 'Antartica', 'AS': 'Asia', 'EU': 'Europe', 'NA': 'North America', 'OC': 'Oceania', 'SA': 'South America'},
+        continentNames:{ 'AF': 'Africa', 'AN': 'Antarctica', 'AS': 'Asia', 'EU': 'Europe', 'NA': 'North America', 'OC': 'Oceania', 'SA': 'South America'},
         unitNames: { 
             byte:['Byte', 'Bytes', 'B'],
             second:['second', 'seconds', 's'], 
@@ -103,42 +106,51 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
         this.nativeLanguage = $value(nativeLanguage, $count(this.spokenLanguages) > 0 ? this.spokenLanguages[0] : this.locales.language) ;
         this._state = info.state ;
         this._vatValidator = TSCountry.CountriesVATInfo[info.alpha2Code] ;
+        // a TSCountry is shared by the whole application: it is deeply frozen 
+        // (with its names, domains, languages, phone plan and locales)
+        for (const k of Object.keys(this)) { $deepFreeze((this as any)[k]) ; }
+        $freeze(this) ;
     }
 
 
-    public static loadCountries(localesMap:Map<string, Locales>, managedLanguages:language[]):Map<string, TSCountry> {
-        if (!$ok(TSCountry.__countriesMap)) {
-            TSCountry.__countriesMap = new Map<string, TSCountry>() ;
-            TSCountry.__countriesAlpha2Map = new Map<country, string>() ;
-            TSCountry.__countriesAlpha3Map = new Map<string, country>() ;
-            TSCountry.__countriesNumericMap = new Map<number, country>() ;
-            TSCountry.__dialCodeMap = new Map<string, Array<TSCountry>>() ;
-            TSCountry.__countries = [] ;
+    /**
+     * @internal — builds the countries tables, once. Only the TSDefaults constructor may build them
+     * (with its managed locales and languages): it raises TSDefaults.__isLoadingCountries during the call.
+     * Any other call cannot alter the tables: when they are not loaded yet, it loads them through
+     * TSDefaults.defaults() (ignoring its arguments), otherwise it does nothing.
+     */
+    public static __loadCountries(localesMap:Map<string, Locales>, managedLanguages:language[]):void {
+        if ($ok(TSCountry.__countriesMap)) { return ; }
+        if (!TSDefaults.__isLoadingCountries) { TSDefaults.defaults() ; return ; }
+        TSCountry.__countriesMap = new Map<string, TSCountry>() ;
+        TSCountry.__countriesAlpha2Map = new Map<country, string>() ;
+        TSCountry.__countriesAlpha3Map = new Map<string, country>() ;
+        TSCountry.__countriesNumericMap = new Map<number, country>() ;
+        TSCountry.__dialCodeMap = new Map<string, Array<TSCountry>>() ;
+        TSCountry.__countries = [] ;
 
-            (countriesList as CountryInfo[]).forEach( info => {
-                let loc = $ok(info.localeLanguage) ? localesMap.get(info.localeLanguage!) : TSCountry.__EULocale ;
-                if (!$ok(loc)) { loc = TSCountry.__EULocale ; }
-                const c = new TSCountry(info, loc!, info.localeLanguage) ;
-                let codes = TSCountry.__dialCodeMap.get(c.phonePlan.dialCode) ;
-                if (!$ok(codes)) { 
-                    codes = new Array<TSCountry> ;
-                    TSCountry.__dialCodeMap.set(c.phonePlan.dialCode, codes) ;
-                }
-                codes!.push(c) ;
-                TSCountry.__countries.push(c) ;
-                TSCountry.__countriesMap.set(c.alpha2Code, c).set(c.alpha3Code, c) ;
-                TSCountry.__countriesAlpha3Map.set(c.alpha3Code, c.alpha2Code) ;
-                TSCountry.__countriesAlpha2Map.set(c.alpha2Code, c.alpha3Code) ;
-                if (c.numericCode >= 1) {
-                    TSCountry.__countriesMap.set($fpad3(c.numericCode), c) ;
-                    TSCountry.__countriesNumericMap.set(c.numericCode, c.alpha2Code) ;
-                }
+        (countriesList as CountryInfo[]).forEach( info => {
+            let loc = $ok(info.localeLanguage) ? localesMap.get(info.localeLanguage!) : TSCountry.__EULocale ;
+            if (!$ok(loc)) { loc = TSCountry.__EULocale ; }
+            const c = new TSCountry(info, loc!, info.localeLanguage) ;
+            let codes = TSCountry.__dialCodeMap.get(c.phonePlan.dialCode) ;
+            if (!$ok(codes)) { 
+                codes = new Array<TSCountry> ;
+                TSCountry.__dialCodeMap.set(c.phonePlan.dialCode, codes) ;
+            }
+            codes!.push(c) ;
+            TSCountry.__countries.push(c) ;
+            TSCountry.__countriesMap.set(c.alpha2Code, c).set(c.alpha3Code, c) ;
+            TSCountry.__countriesAlpha3Map.set(c.alpha3Code, c.alpha2Code) ;
+            TSCountry.__countriesAlpha2Map.set(c.alpha2Code, c.alpha3Code) ;
+            if (c.numericCode >= 1) {
+                TSCountry.__countriesMap.set($fpad3(c.numericCode), c) ;
+                TSCountry.__countriesNumericMap.set(c.numericCode, c.alpha2Code) ;
+            }
 
-                managedLanguages.forEach(l => TSCountry.__countriesMap.set($ascii(c.names[l]!.toUpperCase()), c)) ;
-                info.aliases?.forEach(a => TSCountry.__countriesMap.set($ascii(a.toUpperCase()), c))
-            }) ;            
-        }
-        return TSCountry.__countriesMap ;
+            managedLanguages.forEach(l => TSCountry.__countriesMap.set($ascii(c.names[l]!.toUpperCase()), c)) ;
+            info.aliases?.forEach(a => TSCountry.__countriesMap.set($ascii(a.toUpperCase()), c))
+        }) ;
     }
     
     // the countries are loaded by TSDefaults: all the static accessors need them
@@ -148,8 +160,8 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
 
     public static countriesForDialCode(dc:Nullable<string>):TSCountry[] {
         TSCountry._loaded() ;
-        const array = $ok(dc) ? TSCountry.__dialCodeMap.get(dc!) : undefined ;
-        return $value(array, []) ;
+        const array = $strlen(dc) > 0 ? TSCountry.__dialCodeMap.get(dc!) : undefined ;
+        return $count(array) > 0 ? [...array!] : [] ;
     }
 
     public static country(c:Nullable<string|number>) : TSCountry | null {
@@ -164,10 +176,10 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     }
     
     public static alpha2CodeForAlpha3Code(c:Nullable<string>):country|null
-    { TSCountry._loaded() ; return $length(c) === 3 ? $valueornull(TSCountry.__countriesAlpha3Map.get(c!)) : null ; }
+    { TSCountry._loaded() ; c = $ftrim(c).toUpperCase() ; return c.length === 3 ? $valueornull(TSCountry.__countriesAlpha3Map.get(c)) : null ; }
 
     public static alpha3CodeForAlpha2Code(c:Nullable<string>):string|null
-    { TSCountry._loaded() ; return $length(c) === 2 ? $valueornull(TSCountry.__countriesAlpha2Map.get(c as country)) : null ; }
+    { TSCountry._loaded() ; c = $ftrim(c).toUpperCase() ; return c.length === 2 ? $valueornull(TSCountry.__countriesAlpha2Map.get(c as country)) : null ; }
 
     public static alpha2CodeForNumericCode(c:Nullable<number>):string|null
     { TSCountry._loaded() ; return $ok(c) && c! >= 1 ? $valueornull(TSCountry.__countriesNumericMap.get(c!)) : null ; }
@@ -187,7 +199,7 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     public static countryForVATNumber(vatNumber:Nullable<string>): TSCountry | null {
         vatNumber = $ftrim(vatNumber).toUpperCase() ;
         if (vatNumber.length >= 3) {
-            const vatCountry = TSCountry.country(vatNumber.slice(0,2)) ;
+            const vatCountry = TSCountry._countryForVATPrefix(vatNumber.slice(0,2)) ;
             if ($ok(vatCountry) && vatCountry.validateVATNumber(vatNumber) !== null) { return vatCountry ; }
         } 
         return null ;
@@ -222,9 +234,9 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     public clone():this { return this ; } // no clone on immutable objects
 
     public translatedName(lang?:Nullable<language>):string | null {
-        if (!$length(lang)) { return null ; }
+        if (!$strlen(lang)) { return null ; }
         const ret =  this.names[lang!] ;
-        return $length(ret) ? ret! : null ;
+        return $strlen(ret) ? ret! : null ;
     }
     
     /**
@@ -256,6 +268,13 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
         return this.leafInspect()
     }
     // ============ Static VAT constants =============== 
+    // the VAT prefixes which are not the alpha-2 code of their country (VIES), eg. EL for Greece
+    private static readonly __VATPrefixes:{ readonly [prefix:string]:country } = { EL:'GR' } ;
+
+    private static _countryForVATPrefix(prefix:string):TSCountry|null {
+        return TSCountry.country(TSCountry.__VATPrefixes[prefix] ?? prefix) ;
+    }
+
     private static readonly CountriesVATInfo:{ [key in Countries]?:VATNumberValidator } = {
         AT:(s:string) => { 
             const m = /^AT\s*U\s*(\d{8})$/.exec(s) ;

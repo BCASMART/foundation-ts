@@ -1,100 +1,84 @@
 import { $equal } from "./compare";
-import { FoundationStringEncodingsMap, FoundationWhiteSpacesNumberCodeSet, FoundationWhiteSpacesStringCodeSet } from "./string_tables";
-import { $components, $components2string, $parsedatetime, TSDateComp, TSDateForm } from "./tsdatecomp";
+import { $components, $componentsarevalid, $parsedatetime, TSDateComp, TSDateForm, __components2string, __isoform } from "./tsdatecomp";
 import { $country } from "./tsdefaults";
-import { int, INT_MAX, INT_MIN, UINT_MAX, uint, email, url, UUID, UUIDVersion, isodate, Address, Nullable, UINT_MIN, StringEncoding, NormativeStringEncoding, Bytes, INT_MIN_BIG, INT_MAX_BIG, UINT_MIN_BIG, UINT_MAX_BIG, TSDataLike, TSDictionary, EMAIL_MIN_LENGTH, EMAIL_MAX_LENGTH, UUID_LENGTH } from "./types";
+import { int, INT_MAX, UINT_MAX, uint, email, url, UUID, UUIDVersion, isodate, Address, Nullable, Bytes, INT_MIN_BIG, INT_MAX_BIG, UINT_MIN_BIG, UINT_MAX_BIG, TSDataLike, TSDictionary, EMAIL_MIN_LENGTH, EMAIL_MAX_LENGTH, UUID_LENGTH } from "./types";
 import { TSData } from "./tsdata";
 import { TSDate } from "./tsdate";
-import { $ftrim } from "./strings";
-import { $icast } from "./number";
+import { $ftrim } from "./core";
 import { TSError } from "./tserrors";
-import { TSCountry } from "./tscountry";
+import { TSCountryLike } from "./tscountry";
 import { PhoneValidity, TSPhoneNumber } from "./tsphonenumber";
 import { TSURL, TSURLParseOptions } from "./tsurl";
+import * as __core from "./core";
 
-export function $defined<T>(o: T): o is Exclude<T, undefined>
-{ return o !== undefined ; }
+// module-local aliases of core helpers used in this file: direct bindings instead of
+// `(0, exports.$x)(…)` loads through the re-exports below (hot paths)
+const _ok = __core.$ok ;
+const _defined = __core.$defined ;
+const _isarray = __core.$isarray ;
+const _isfunction = __core.$isfunction ;
+const _isint = __core.$isint ;
+const _ismethod = __core.$ismethod ;
+const _isobject = __core.$isobject ;
+const _issafekey = __core.$issafekey ;
+const _isunsigned = __core.$isunsigned ;
+const _length = __core.$length ;
+const _value = __core.$value ;
+const _valueornull = __core.$valueornull ;
+const _count = __core.$count ;
+const _tounsigned = __core.$tounsigned ;
 
-export function $ok<T>(o: T): o is NonNullable<T>
-{ return o !== null && o !== undefined ; }
-
-export function $value<T>(o:Nullable<T>, v:T):T
-{ return $ok(o) ? o : v ; }
-
-export function $valueornull<T>(o:Nullable<T>):T|null
-{ return $ok(o) ? o : null ;}
-
-export function $valueorundefine<T>(o:Nullable<T>):T|undefined
-{ return $ok(o) ? o : undefined ;}
-
-export function $isstring(o: any): o is string
-{ return typeof o === 'string' ; }
-
-export function $iswhitespace(s: Nullable<string|number>) : boolean
-{
-    if (typeof s === 'string') { return FoundationWhiteSpacesStringCodeSet.has(s) ; }
-    return $ok(s) && FoundationWhiteSpacesNumberCodeSet.has(s) ;
-}
-
-export function $isnumber(o: any): o is number
-{ return typeof o === 'number' && Number.isFinite(o) ; }
-
-export function $isint(o:any, minimum:number = INT_MIN, maximum:number = INT_MAX) : o is number
-{ return typeof o === 'number' && Number.isSafeInteger(<number>o) && <number>o >= minimum && <number>o <= maximum; }
-
-export function $isunsigned(o:any, maximum:number=UINT_MAX) : o is number
-{ return typeof o === 'number' && Number.isSafeInteger(<number>o) && <number>o >= 0 && <number>o <= maximum ; }
-
-export function $isbool(o: any): o is boolean
-{ return typeof o === 'boolean' ; }
-
-export function $isobject(o: any): o is object
-{ return $ok(o) && typeof o === 'object' ; }
+// these primitive helpers now live in core.ts 
+export const $defined: typeof __core.$defined = __core.$defined ;
+export const $ok: typeof __core.$ok = __core.$ok ;
+export const $isint: typeof __core.$isint = __core.$isint ;
+export const $isunsigned: typeof __core.$isunsigned = __core.$isunsigned ;
+export const $isobject: typeof __core.$isobject = __core.$isobject ;
+export const $isfunction: typeof __core.$isfunction = __core.$isfunction ;
+export const $isproperty: typeof __core.$isproperty = __core.$isproperty ;
+export const $ismethod: typeof __core.$ismethod = __core.$ismethod ;
+export const $length: typeof __core.$length = __core.$length ;
+export const $value: typeof __core.$value = __core.$value ;
+export const $toint: typeof __core.$toint = __core.$toint ;
+export const $tounsigned: typeof __core.$tounsigned = __core.$tounsigned ;
+export const $valueornull: typeof __core.$valueornull = __core.$valueornull ;
+export const $valueorundefine: typeof __core.$valueorundefine = __core.$valueorundefine ;
+export const $isstring: typeof __core.$isstring = __core.$isstring ;
+export const $iswhitespace: typeof __core.$iswhitespace = __core.$iswhitespace ;
+export const $isnumber: typeof __core.$isnumber = __core.$isnumber ;
+export const $isbool: typeof __core.$isbool = __core.$isbool ;
+export const $isarray: typeof __core.$isarray = __core.$isarray ;
+export const $isiterable: typeof __core.$isiterable = __core.$isiterable ;
+export const $issafekey: typeof __core.$issafekey = __core.$issafekey ;
+export const $totype: typeof __core.$totype = __core.$totype ;
+export const $capacityForCount: typeof __core.$capacityForCount = __core.$capacityForCount ;
+export const $count: typeof __core.$count = __core.$count ;
+export const $encoding: typeof __core.$encoding = __core.$encoding ;
 
 export function $objectcount(o:any) : number 
 {
     if (o instanceof Map) { return o.size ; }
-    return $isobject(o) ? $keys(o).length : 0 ;
+    return _isobject(o) ? $keys(o).length : 0 ;
 }
 
-export function $isarray(o:any) : o is any[]
-{ return Array.isArray(o) ; }
-
-export function $isiterable(o:any) : boolean 
-{ return $isarray(o) || $ismethod(o, Symbol.iterator) ;}
-
 export function $isdate(o:any) : o is Date | TSDate | string
-{ return (o instanceof Date || o instanceof TSDate || typeof o === 'string') && $ok($isodate(o)) ; }
+{ return (o instanceof Date || o instanceof TSDate || typeof o === 'string') && _ok($isodate(o)) ; }
 
 export function $isemail(o:any) : o is string 
-{ return typeof o === 'string' && $ok($email(o)) ; }
+{ return typeof o === 'string' && _ok($email(o)) ; }
 
 export function $isurl(o:any, opts?:Nullable<TSURLParseOptions>) : o is TSURL | URL | string
-{ return (o instanceof TSURL) || (o instanceof URL && $ok(TSURL.from(o, opts))) || (typeof o === 'string' && $ok(TSURL.url(o, opts))) ; }
+{ return (o instanceof TSURL) || (__core.__isURL(o) && _ok(TSURL.from(o, opts))) || (typeof o === 'string' && _ok(TSURL.url(o, opts))) ; }
 
-export function $isphonenumber(o:any, country?:Nullable<TSCountry>) : o is TSPhoneNumber | string
+export function $isphonenumber(o:any, country?:Nullable<TSCountryLike>) : o is TSPhoneNumber | string
 { return o instanceof TSPhoneNumber || (typeof o === 'string' && TSPhoneNumber.validity(o, country) === PhoneValidity.OK) ; }
 
 export function $isuuid(o:any, version?:Nullable<UUIDVersion> /* default version is UUIDv1 */) : o is string
-{ return typeof o === 'string' && $ok($UUID(o, version)) ; }
+{ return typeof o === 'string' && _ok($UUID(o, version)) ; }
 
 // a very restrictive test excluding arrays of numbers or other kind of object
 export function $isdataobject(o:any) : o is TSData | Uint8Array | ArrayBuffer
 { return o instanceof TSData || o instanceof Uint8Array || o instanceof ArrayBuffer ; }
-
-export function $isfunction(o:any):o is Function { return typeof o === 'function' ; }
-
-// '__proto__', 'constructor' and 'prototype' are never read or written from external data: writing
-// obj['__proto__'] changes the prototype of obj, and these keys give access to the functions which
-// build the objects. A key which is not a string (eg. a symbol) is not a safe key either
-const __unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']) ;
-export function $issafekey(k:any):boolean { return typeof k === 'string' && !__unsafeKeys.has(k) ; }
-
-export function $isproperty(obj:any, prop:string):boolean
-{ return prop.length > 0 && $isobject(obj) && (prop in obj) ; }
-
-export function $ismethod(obj:any, meth:Nullable<string|symbol>):boolean
-{ return (typeof meth === 'symbol' || $length(meth) > 0) && $ok(obj) && $isfunction(obj[meth!]) ; }
 
 export function $isipv4(o:any):o is string
 { return typeof o === 'string' && __IPV4Regex.test($ftrim(o)) ; }
@@ -111,24 +95,24 @@ export function $isipaddress(o:any):o is string
 
 export function $hasproperties(obj:any, properties:Nullable<string[]>)
 {
-    if (!$isobject(obj) || !$count(properties)) { return false ; }
+    if (!_isobject(obj) || !_count(properties)) { return false ; } // if obj is undefined or null it's not an object
     for (let p of properties!) { if (!p.length || !(p in obj)) return false ; }
     return true ;
 }
 
 export function $intornull(n:Nullable<string|number|bigint>) : int | null // NOSONAR: union used only here, no alias needed
 {
-	if (!$ok(n)) { return null ; }
+	if (!_ok(n)) { return null ; }
 	else if (typeof n === 'string') { n = Number.parseInt(n, 10) ; }
     else if (typeof n === 'bigint') {
         return n >= INT_MIN_BIG && n <= INT_MAX_BIG ? Number(n) as int : null ;
     
     }
-	return $isint(n) ? <int>n : null ;
+	return _isint(n) ? <int>n : null ;
 }
 
 export function $int(n:Nullable<string|number|bigint>, defaultValue:int=<int>0) : int
-{ return $value($intornull(n), defaultValue) ; }
+{ return _value($intornull(n), defaultValue) ; }
 
 // the smallest email is a@b.xx where xx is the domain name, and the longest one
 // has 254 characters (RFC 5321), which also bounds the validation time
@@ -139,14 +123,14 @@ export function $email(s:Nullable<string>) : email | null
     return v.toLowerCase() as email ;
 }
 
-export function $phonenumber(s:Nullable<string>, country?:Nullable<TSCountry>): TSPhoneNumber | null
+export function $phonenumber(s:Nullable<string>, country?:Nullable<TSCountryLike>): TSPhoneNumber | null
 { return TSPhoneNumber.fromString(s, country) ; }
 
-export function $isophone(s:Nullable<string>, country?:Nullable<TSCountry>): string | null
-{ return $valueornull(TSPhoneNumber.fromString(s, country)?.toString()) ;}
+export function $isophone(s:Nullable<string>, country?:Nullable<TSCountryLike>): string | null
+{ return _valueornull(TSPhoneNumber.fromString(s, country)?.toString()) ;}
 
 export function $url(s:Nullable<string>, opts?:Nullable<TSURLParseOptions>) : url | null
-{ return $valueornull(TSURL.url(s, opts)?.href); }
+{ return _valueornull(TSURL.url(s, opts)?.href); }
 
 export function $UUID(s:Nullable<string>, version?:Nullable<UUIDVersion> /* default version is UUIDv1 */) : UUID | null
 {
@@ -157,22 +141,34 @@ export function $UUID(s:Nullable<string>, version?:Nullable<UUIDVersion> /* defa
 
 export type IsoDateFormat = TSDateForm.ISO8601C | TSDateForm.ISO8601L | TSDateForm.ISO8601
 
+/**
+ * The ISO 8601 string of a date, or null for any argument from which no date can be created: null or
+ * undefined, an invalid string (or one with a year out of [TSMinYear, TSMaxYear], eg. '0000-01-01'), an
+ * invalid Date, or a Date whose (local) year is out of these bounds. This null is intended: unlike
+ * the TSDate constructor, $isodate() does not clamp a Date to TSDate.pastDate or TSDate.futureDate
+ */
 export function $isodate(s:Nullable<Date|TSDate|string>, format:IsoDateFormat=TSDateForm.ISO8601) : isodate | null
 {
     let cps:TSDateComp|null = null ;
-    if ($ok(s)) {
-        if (s instanceof Date) { cps = $components(s) ; }
+    if (_ok(s)) {
+        if (s instanceof Date) { cps = Number.isNaN(s.getTime()) ? null : $components(s) ; } // an invalid Date used to give 'XXXX-XX-XXTXX:XX:XX'
         else if (s instanceof TSDate) { cps = s.toComponents() ; }
-        else if (typeof s === 'string') { cps = $parsedatetime($ftrim(s), format) ; } // we parse the string to verify it
+        else if (typeof s === 'string') {
+            // we parse the string to verify it, in the given form (a Standard, English or Computer string is converted) ;
+            // a null or unknown form parses an ISO 8601 string, like the default one (it parsed nothing)
+            const pform = typeof format === 'number' && TSDateForm[format] !== undefined ? format : TSDateForm.ISO8601 ;
+            cps = $parsedatetime($ftrim(s), pform) ;
+        }
     }
-    return $ok(cps) ? <isodate>$components2string(cps, format) : null ;
+    // a null or non ISO 8601 output form is ISO8601
+    return $componentsarevalid(cps) ? <isodate>__components2string(cps as TSDateComp, __isoform(format)) : null ;
 }
 export function $address(a:Nullable<Address>) : Address | null 
 {
-    if (!$isobject(a)) { return null ; }
+    if (!_isobject(a)) { return null ; }
     const city = $ftrim(a?.city) ;
     const country = $country(a?.country) ;
-    if (typeof city !== 'string' || city.length === 0 || !$ok(country)) { return null ; }
+    if (typeof city !== 'string' || city.length === 0 || !_ok(country)) { return null ; }
 
     let ret:Address = {...a!} ;
     ret.city = city! ;
@@ -183,36 +179,17 @@ export function $address(a:Nullable<Address>) : Address | null
 
 export function $unsignedornull(n:Nullable<string|number|bigint>) : uint | null
 {
-	if (!$ok(n)) { return null ; }
+	if (!_ok(n)) { return null ; }
 	else if (typeof n === 'string') { n = Number.parseInt(<string>n, 10) ; }
     else if (typeof n === 'bigint') {
         return n >= UINT_MIN_BIG && n <= UINT_MAX_BIG ? Number(n) as uint : null ;
     }
-	return $isunsigned(n) ? n as uint : null ;
+	return _isunsigned(n) ? n as uint : null ;
 }
 
 export function $unsigned(v:Nullable<string|number|bigint>, defaultValue:uint=<uint>0) : uint
-{ return $value($unsignedornull(v), defaultValue) ; }
+{ return _value($unsignedornull(v), defaultValue) ; }
 
-export function $toint(v:Nullable<string|number|bigint>, defaultValue:int=<int>0) : int
-{
-    if (!$ok(v)) { return defaultValue ; }
-    else if (typeof v === 'bigint') {
-        v = v >= INT_MIN_BIG && v <= INT_MAX_BIG ? Number(v) : defaultValue ;
-    }
-    else if (typeof v === 'string') { v = Number.parseInt(v, 10) ; }
-    return Number.isNaN(v) ? defaultValue : Math.max(INT_MIN, $icast(Math.min(v, INT_MAX))) as int ;
-}
-
-export function $tounsigned(v:Nullable<string|number>, defaultValue:uint=<uint>0) : uint
-{
-    if (!$ok(v)) { return defaultValue ; }
-    else if (typeof v === 'bigint') {
-        v = v >= UINT_MIN_BIG && v <= UINT_MAX_BIG ? Number(v) : defaultValue ;
-    }
-    else if (typeof v === 'string') { v = Number.parseInt(v, 10) ; }
-    return Number.isNaN(v) ? defaultValue : Math.max(UINT_MIN, $icast(Math.min(v, UINT_MAX))) as uint ;
-}
 export interface TSStringOptions {
     objectToStringConversion: (v:any) => string ;
     nullRepresentation:string ;
@@ -296,12 +273,12 @@ export function $strings(...values: Array<Nullable<string[] | string>>) : string
             return [] ;
         case 1: 
             if (typeof values[0] === 'string') { return values as string[] ; }
-            return $isarray(values[0]) ? values[0] : [] ;
+            return _isarray(values[0]) ? values[0] : [] ;
         default:{
             const ret:string[] = [] ;
             values.forEach(v => {
                 if (typeof v === 'string') { ret.push(v) ; }
-                else if ($isarray(v)) { v.forEach(s => ret.push(s))}
+                else if (_isarray(v)) { v.forEach(s => ret.push(s))}
             });
             return ret ;        
         }
@@ -309,43 +286,22 @@ export function $strings(...values: Array<Nullable<string[] | string>>) : string
 }
 
 
-export function $totype<T>(v:any):T|null { return  $ok(v) ? <T>v : null ; }
-
-export function $capacityForCount(count:number):uint
-{
-    count = count <= 0 ? 0 : Math.ceil(count) ;
-    return (count < 128 ? __capacitiesForCounts[count] : ((count + (count >> 1)) & ~255) + 256) as uint; 
-}
-
-export function $count<T=any>(a: Nullable<ArrayLike<T> | Set<T>>) : number
-{
-    if (a instanceof Set) { return a.size ; }
-    return $ok(a) ? (<ArrayLike<T>>a).length : 0 ;
-}
-
-export function $length(s: Nullable<string | TSDataLike | Blob>) : number
-{ 
-    if (s instanceof Blob) { return s.size ; }
-    if (s instanceof ArrayBuffer) { return s.byteLength ; }
-    return $ok(s) ? (<string|Bytes|TSData>s).length : 0 ;
-}
-
 export function $lse<T>(s:Nullable<string | TSDataLike | ArrayLike<T>>, start?:Nullable<number>, end?:Nullable<number>) : [uint, uint, uint, uint] {
-    if (!$ok(s)) { return [0, 0, 0, 0] as [uint, uint, uint, uint];}
+    if (!_ok(s)) { return [0, 0, 0, 0] as [uint, uint, uint, uint];}
     const len = s instanceof ArrayBuffer ? s.byteLength : s!.length ;
-    start = $tounsigned(start);
-    end = Math.min($tounsigned(end, len as uint), len) ;
+    start = _tounsigned(start);
+    end = Math.min(_tounsigned(end, len as uint), len) ;
     return [len, start, end, Math.max(end-start, 0)] as [uint, uint, uint, uint] ;
 }
 
 export function $lengthin(s: Nullable<string | Bytes | TSData>, min:number=0, max:number=INT_MAX) : boolean
-{ const l = $length(s) ; return l >= min && l <= max ; }
+{ const l = _length(s) ; return l >= min && l <= max ; }
 
 export function $jsonobj(v:any): any
 {
 
-    if (!$ok(v)) { return v ; }
-    if ($ismethod(v, 'toJSON')) { return v.toJSON() ; }
+    if (!_ok(v)) { return v ; }
+    if (_ismethod(v, 'toJSON')) { return v.toJSON() ; }
 
 	switch(typeof v) {
 		case 'object':
@@ -362,7 +318,7 @@ export function $jsonobj(v:any): any
 
 // own enumerable keys only : getOwnPropertyNames() would also return non-enumerable
 // own properties, e.g. an Array's own "length" — $objectcount([1,2,3]) must stay 3.
-export function $keys<T>(o:Nullable<T>):Array<keyof T> { return $ok(o) ? Object.keys(o!) as (keyof T)[] : [] ; }
+export function $keys<T>(o:Nullable<T>):Array<keyof T> { return _ok(o) ? Object.keys(o!) as (keyof T)[] : [] ; }
 
 export interface TSPartialOptions<T,U> {
     properties?:Array<keyof T | keyof U>,
@@ -380,7 +336,7 @@ export function $partial<T,U>(a:Nullable<T>, opts:TSPartialOptions<T,U>={}):[U, 
     _checkFusionArgument('partial', a) ;
     let ret:any = {} ;
     let n = 0 ;
-    if ($ok(a)) {
+    if (_ok(a)) {
         n = _fillObject<T,U>('partial', ret, a, opts) ;
     }
     return [ret as U, n] ;
@@ -388,7 +344,7 @@ export function $partial<T,U>(a:Nullable<T>, opts:TSPartialOptions<T,U>={}):[U, 
 
 export function $dict<T = object>(source:Nullable<T>, keys?:Array<keyof T>):TSDictionary {    
     const ret:TSDictionary = {} ;
-    if ($ok(source)) { 
+    if (_ok(source)) { 
         _fillObject<object,TSDictionary>('dict', ret, source, { properties:keys as any[] }) ;
     }
     return ret ;
@@ -399,7 +355,7 @@ export function $dict<T = object>(source:Nullable<T>, keys?:Array<keyof T>):TSDi
 //          default callback function transform key to string and discards
 //          the entry if the returned key is null, undefined or an empty string
 export function $objectMap<T = object>(source:Nullable<T>, callback?:(key:any, value: any) => [string|undefined, any]):Map<string, any> {
-    if (!$ok(callback)) { 
+    if (!_ok(callback)) { 
         callback = function(k:string, v:any) {
             const tk = $string(k) ; 
             return tk.length > 0 ? [tk, v] : [undefined, v] ; 
@@ -411,22 +367,22 @@ export function $objectMap<T = object>(source:Nullable<T>, callback?:(key:any, v
         const entries = (source as Map<any, any>).entries() ;
         for (let [k0, v0] of entries) {
             const [k, v] = callback!(k0, v0) ;
-            if ($defined(k) && $defined(v)) { map.set(k, v) ;}
+            if (_defined(k) && _defined(v)) { map.set(k, v) ;}
         }
     }
     else {
         const keys = $keys(source) ;
         for (let key of keys) {
             const [k, v] = callback!(key as string, (source as T)[key]) ;
-            if ($defined(k) && $defined(v)) { map.set(k, v) ;}
+            if (_defined(k) && _defined(v)) { map.set(k, v) ;}
         }    
     }
     return map ;
 }
 
 export function $includesdict(source:Nullable<object>, dict:TSDictionary, keys?:string[]):boolean {
-    if ($ok(source)) {
-        keys = $ok(keys) ? keys : $keys(dict) as string[] ;
+    if (_ok(source)) {
+        keys = _ok(keys) ? keys : $keys(dict) as string[] ;
         if (keys.length) {
             const v = source as TSDictionary ;
             for (let k of keys) { if (!$equal(v[k], dict[k])) { return false ; }}
@@ -454,13 +410,13 @@ export function $fusion<T,U>(a:Nullable<T>, b:Nullable<U>, opts:TSObjectFusionOp
 {
     _checkFusionArgument('fusion', a) ;
     _checkFusionArgument('fusion', b) ;
-    if (!$ok(a)) { return $ok(b) ? $partial(b, opts.B as any) : [{}, 0] }
-    else if (!$ok(b)) { return $partial(a, opts.A as any) ; }
+    if (!_ok(a)) { return _ok(b) ? $partial(b, opts.B as any) : [{}, 0] }
+    else if (!_ok(b)) { return $partial(a, opts.A as any) ; }
 
     let [ret,] = $partial(a, opts.A) ;
-    let fopts:FillObjectOptions<T,U> = $ok(opts.B) ? { ... opts.B!} : {} ;
-    if ($ok(opts.fusionArrays)) { fopts.fusionArrays = opts.fusionArrays ; }
-    if ($ok(opts.fusionObjects)) { fopts.fusionObjects = opts.fusionObjects ; }
+    let fopts:FillObjectOptions<T,U> = _ok(opts.B) ? { ... opts.B!} : {} ;
+    if (_ok(opts.fusionArrays)) { fopts.fusionArrays = opts.fusionArrays ; }
+    if (_ok(opts.fusionObjects)) { fopts.fusionObjects = opts.fusionObjects ; }
     _fillObject<T,U>('fusion', ret, b, fopts) ;
     // the number of properties of the result, like $partial() (a property of a and b used to be counted twice)
     return [ret as any, Object.keys(ret as any).length] ;
@@ -468,7 +424,7 @@ export function $fusion<T,U>(a:Nullable<T>, b:Nullable<U>, opts:TSObjectFusionOp
 
 // the arguments of $partial() and $fusion() are objects with properties, or null or undefined
 function _checkFusionArgument(fn:string, v:any) {
-    if (!$ok(v)) { return ; }
+    if (!_ok(v)) { return ; }
     if (typeof v !== 'object' || Array.isArray(v) || v instanceof Date || v instanceof Map || v instanceof Set || v instanceof RegExp || ArrayBuffer.isView(v) || v instanceof ArrayBuffer) {
         TSError.throw(`$${fn}() needs objects with properties (or null or undefined)`, { function:fn, argument:v }) ;
     }
@@ -485,18 +441,12 @@ function _isPlainObject(v:any):boolean {
 export function $json(v:any, replacer: (number | string)[] | null = null, space: string | number = 2): string
 { return JSON.stringify(v, replacer, space) ; }
 
-// unknown encoding returns utf8
-export function $encoding(e:Nullable<StringEncoding>):NormativeStringEncoding {
-    if ($length(e) === 0 || e === 'utf8') { return 'utf8' ; }
-    return $value(FoundationStringEncodingsMap.get(e!), 'utf8') ;
-}
-
 export function $symbol2string(v:symbol):string {
     const s = v.toString() ;
     if (s.startsWith('Symbol(') && s.endsWith(')')) {
         return s.slice(7, -1) ;
     }
-    return $value(Symbol.keyFor(v), '') ;
+    return _value(Symbol.keyFor(v), '') ;
 }
 
 // ===== private exported objects ============================
@@ -537,8 +487,8 @@ function _isEmailString(v:string):boolean {
 function _regexvalidatedstring<T>(regex:RegExp, s:Nullable<string>, minLength?:Nullable<number>, maxLength?:number) : T | null 
 {
 	const v = $ftrim(s) ;
-    const min = $value(minLength, 1) ;
-    const max = $value(maxLength, UINT_MAX) ;
+    const min = _value(minLength, 1) ;
+    const max = _value(maxLength, UINT_MAX) ;
 	if (v.length < min || v.length > max || !regex.test(v)) { return null ; }
 	return <T><unknown>v ;
 }
@@ -550,7 +500,7 @@ interface FillObjectOptions<T,U> extends TSPartialOptions<T,U> {
 
 // shared across every _fillObject() call with no explicit filter (the common
 // case for $partial/$dict/$fusion) instead of allocating a fresh arrow per call.
-const _defaultFillObjectFilter = (v:any):any => $ok(v) && typeof v !== 'function' ? v : undefined ;
+const _defaultFillObjectFilter = (v:any):any => _ok(v) && typeof v !== 'function' ? v : undefined ;
 
 function _fillObject<T,U>(fn:string, destination:any, source:any, opts:FillObjectOptions<T,U>={}):number
 {
@@ -558,22 +508,24 @@ function _fillObject<T,U>(fn:string, destination:any, source:any, opts:FillObjec
     // $fusion() passes its caller's opts.A straight through (no pre-clone on
     // that path), so mutating `opts` in place would leak _fillObject's
     // internal defaults onto an object the caller still owns.
-    const properties = $ok(opts.properties) ? opts.properties! : $keys(source) as Array<keyof T | keyof U> ;
+    const properties = _ok(opts.properties) ? opts.properties! : $keys(source) as Array<keyof T | keyof U> ;
     if (properties.length === 0) { return 0 ; }
 
     let ret = 0 ;
-    const fusion_arrays = $isfunction(opts.fusionArrays) ;
-    const fusion_objects = $isfunction(opts.fusionObjects) ;
-    const filter = $isfunction(opts.filter) ? opts.filter! : _defaultFillObjectFilter ;
+    const fusion_arrays = _isfunction(opts.fusionArrays) ;
+    const fusion_objects = _isfunction(opts.fusionObjects) ;
+    const filter = _isfunction(opts.filter) ? opts.filter! : _defaultFillObjectFilter ;
 
-    for (let p of properties) {
+    for (let k of properties) {
+        // a number key is a valid property name (as Object.keys() gives it, a string)
+        const p = typeof k === 'number' ? String(k) : k ;
         if (typeof p !== 'string') {
             TSError.throw(`$${fn}() needs to have valid string properties`,
             { function:fn, source:source, destination:destination, options:opts}) ;
         }
         // an unsafe key is never read nor written (it used to change the prototype of the result)
-        const v = $issafekey(p) ? filter(source[p]) : undefined ;
-        if ($defined(v)) {
+        const v = _issafekey(p) ? filter(source[p]) : undefined ;
+        if (_defined(v)) {
             destination[p] = _filledValue(destination[p], v, fusion_arrays, fusion_objects, opts) ;
             ret++ ;
         }
@@ -582,7 +534,7 @@ function _fillObject<T,U>(fn:string, destination:any, source:any, opts:FillObjec
 }
 
 function _filledValue<T,U>(previous:any, v:any, fusionArrays:boolean, fusionObjects:boolean, opts:FillObjectOptions<T,U>):any {
-    if (fusionArrays && $isarray(v) && $isarray(previous)) { return opts.fusionArrays!(previous, v) ; }
+    if (fusionArrays && _isarray(v) && _isarray(previous)) { return opts.fusionArrays!(previous, v) ; }
     if (fusionObjects && _isPlainObject(v) && _isPlainObject(previous)) { return opts.fusionObjects!(previous, v) ; }
     return v ;
 }
@@ -621,21 +573,3 @@ function _ipv6Regex():RegExp {
     ] ;
     return new RegExp(`^(?:${forms.join('|')})(?:%.+)?$`, 'i') ;
 }
-
-const __capacitiesForCounts = [
-    /* 000 */   2,   2,   4,   4,   8,   8,   8,   8,
-    /* 008 */  16,  16,  16,  16,  16,  16,  16,  16,
-    /* 016 */  32,  32,  32,  32,  32,  32,  32,  32,
-    /* 024 */  32,  32,  32,  32,  32,  32,  32,  32,
-    /* 032 */  64,  64,  64,  64,  64,  64,  64,  64,
-    /* 040 */  64,  64,  64,  64,  64,  64,  64,  64,
-    /* 048 */  64,  64,  64,  64,  64,  64,  64,  64,
-    /* 056 */ 128, 128, 128, 128, 128, 128, 128, 128,
-    /* 064 */ 128, 128, 128, 128, 128, 128, 128, 128,
-    /* 072 */ 128, 128, 128, 128, 128, 128, 128, 128,
-    /* 080 */ 128, 128, 128, 128, 128, 128, 128, 128,
-    /* 088 */ 128, 128, 128, 128, 128, 128, 128, 128,
-    /* 096 */ 128, 128, 128, 128, 128, 128, 128, 128,
-    /* 104 */ 256, 256, 256, 256, 256, 256, 256, 256,
-    /* 112 */ 256, 256, 256, 256, 256, 256, 256, 256,
-    /* 120 */ 256, 256, 256, 256, 256, 256, 256, 256] ;

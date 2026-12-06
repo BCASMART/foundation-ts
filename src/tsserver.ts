@@ -1,10 +1,10 @@
 import * as http from "http";    // NOSONAR: no 'node:' prefix for webpack 5
 import * as https from "https";  // NOSONAR: no 'node:' prefix for webpack 5
 
-import { $isarray, $ismethod, $isnumber, $isunsigned, $keys, $length, $objectcount, $ok, $string, $strings, $unsigned, $value } from "./commons";
+import { $keys, $objectcount, $string, $strings, $unsigned } from "./commons";
+import { $ftrim, $inbrowser, $isarray, $ismethod, $isnumber, $isunsigned, $length, $ok, $strlen, $value } from "./core";
 import { __bufferFromDataLike } from "./data";
 import { $isabsolutepath } from "./fs";
-import { $ftrim } from "./strings";
 import { TSCache } from "./tscache";
 import { $isRespCode, TSError } from "./tserrors";
 import { Resp, Verb } from "./tsrequest";
@@ -13,8 +13,8 @@ import { TSPreflightController, TSPreflightResponse, TSEndpointsDefinition, TSSe
 import { TSEndPointRouter, TSServerEndPoint } from "./tsserver_endpoints";
 import { TSStaticWebsite } from "./tsserver_websites";
 import { TSURL } from "./tsurl";
-import { Nullable, StringDictionary, TSDataLike, TSDictionary, uint, uint16, UINT16_MAX } from "./types";
-import { $inbrowser, $insp, $logterm } from "./utils";
+import { Nullable, StringDictionary, TIMER_MAX_DELAY, TSDataLike, TSDictionary, uint, uint16, UINT16_MAX } from "./types";
+import { $insp, $logterm } from "./utils";
 
 /**
  * This is a minimal singleton HTTP server class provided for testing
@@ -225,7 +225,8 @@ export class TSServer {
 
     // =================== CONSTRUCTOR =======================
 
-    private constructor(endPoints:TSDictionary<TSEndpointsDefinition>, opts:TSServerOptions = {}) {
+    private constructor(endPoints:TSDictionary<TSEndpointsDefinition>, opts?:Nullable<TSServerOptions>) {
+        if (!$ok(opts)) { opts = {}; }
         const ll = $value(opts.log?.level, TSServerLogLevel.Warnings) ;
         this._logger = $ok(opts.log?.logger) ? opts.log.logger : _internalLogger ;
         this._logErrors = ll >= TSServerLogLevel.Errors ;
@@ -237,6 +238,7 @@ export class TSServer {
         this._serverOptions = _internalServerOptions(opts, this.isHTTPs) ;
 
         const ft = $unsigned(opts.forceCloseMsTimeout) ;
+        if (ft > TIMER_MAX_DELAY) { TSError.throw(`TSServer.constructor(): forceCloseMsTimeout must not exceed ${TIMER_MAX_DELAY} ms`, { forceCloseMsTimeout:opts.forceCloseMsTimeout }) ; }
         this._forceCloseTimeout = ft === 0 ? TSServer.DEFAULT_CLOSE_TIMEOUT : ft ;
 
         const rp = $ftrim(opts.rootPath) ;
@@ -317,7 +319,7 @@ export class TSServer {
         if (!$ok(method)) {
             TSError.throw(`Request method '${req.method}' is not allowed.`, Resp.NotAllowed, {
                 method:req.method,
-                path:$length(url.pathname) ? url.pathname : '/',
+                path:$strlen(url.pathname) ? url.pathname : '/',
                 serverError:TSServerErrorCodes.UnknownMethod
             }) ;
         }
@@ -332,7 +334,7 @@ export class TSServer {
         // here the resource is not found
         TSError.throw(`endpoint ${method} '${url.pathname}' was not found.`, Resp.NotFound, {
             method:method,
-            path:$length(url.pathname) ? url.pathname : '/',
+            path:$strlen(url.pathname) ? url.pathname : '/',
             serverError:TSServerErrorCodes.ResourceNotFound
         }) ;
     }
@@ -360,7 +362,7 @@ export class TSServer {
 
     // an empty path is replaced by the root path, if there's one
     private _validateRootPath(url:TSURL, req: http.IncomingMessage) {
-        if ($length(url.pathname) && url.pathname !== '/') { return ; }
+        if ($strlen(url.pathname) && url.pathname !== '/') { return ; }
         if (!this.rootPath.length) {
             TSError.throw('Root path is not Accessible', Resp.Forbidden, {
                 method:req.method,
@@ -424,7 +426,7 @@ export class TSServer {
         const ret:TSDictionary = {} ;
         ret.status = $isunsigned(e?.status) && $isRespCode(e!.status!) ? e!.status! : Resp.InternalError ;
         ret.error = (e as Error).message ; 
-        if (!$length(ret.error)) { ret.error = 'Unknown internal Error' ; }
+        if (!$strlen(ret.error)) { ret.error = 'Unknown internal Error' ; }
         if ($ok(e.info)) { ret.info = e.info ; }
         if ($isnumber(e.errorCode)) { ret.errorCode = e.errorCode ; }
         if (this._logWarnings) { await this._logErrorResponse(ret, req) ; }

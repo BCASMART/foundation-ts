@@ -3,8 +3,8 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypt
 
 
 import { Nullable, StringDictionary, TSDataLike, TSDictionary, uint, uint16, uint32, UINT32_MAX, UINT_MAX, UUID, UUIDv1, UUIDv4, UUIDVersion } from './types';
-import { $isstring, $length, $ok, $tounsigned, $unsigned, $value, __uuidV1Regex, __uuidV4Regex } from './commons';
-import { $ftrim } from './strings';
+import { $tounsigned, $unsigned, __uuidV1Regex, __uuidV4Regex } from './commons';
+import { $ftrim, $isnumber, $isstring, $isunsigned, $length, $ok, $strlen, $value } from './core';
 import { $bufferFromBytes, $bufferFromHexaString, __bufferFromDataLike, __uint8ArrayFromDataLike } from './data';
 import { $declareMethods } from './object';
 import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
@@ -81,7 +81,7 @@ export function $uuid(internalImplementation: boolean = false): UUID {
         const engine = __wcENGINE() ;
         const impl = provided ?? (typeof engine?.randomUUID === 'function' ? engine.randomUUID.bind(engine) : undefined) ;
         if ($ok(impl)) {
-            try { const u = impl() ; if ($length(u) === 36) { return u as UUID ; } }
+            try { const u = impl() ; if ($strlen(u) === 36) { return u as UUID ; } }
             catch {}
         }
     }
@@ -116,7 +116,7 @@ const __TSNoSpecificIV = Buffer.from([3,67,0,14,2,95,191,0,217,255,7,6,1,67,13,8
 let __CommonInitializationVector: Buffer<ArrayBufferLike> = __TSNoSpecificIV ;
 
 export function $setCommonItializationVector(d?:Nullable<TSDataLike>)
-{ __CommonInitializationVector = $length(d) === 16 ? __bufferFromDataLike('$setCommonItializationVector()', d!) : __TSNoSpecificIV ; }
+{ __CommonInitializationVector = $length(d) === 16 ? __bufferFromDataLike('$setCommonItializationVector()', d!, { forceCopy:true }) : __TSNoSpecificIV ; }
 
 export function $commonInitializationVectorCopy():Buffer
 { return $bufferFromBytes(__CommonInitializationVector, { forceCopy:true }) ; }
@@ -233,7 +233,7 @@ export function $hash(buf: string | TSDataLike, method?: Nullable<HashMethod>, e
         ret = $slowhash(source, { method:method, encoding:encoding }) as string ; 
     }
     catch { 
-        $logterm(`Warning: function $slowhash(buffer, { method:"${$length(method)?method:'SHA256'}" }) did fail`) ;    
+        $logterm(`Warning: function $slowhash(buffer, { method:"${$strlen(method)?method:'SHA256'}" }) did fail`) ;    
         ret = null ; 
     }
     return ret;
@@ -252,7 +252,7 @@ export function $nativeHash(buf: string | TSDataLike, method?: Nullable<HashMeth
             ret = hash.digest('hex');
         }
         catch {
-            $logterm(`Warning: native crypto hash functions did fail for method '${$length(method)?method:'SHA256'}'`) ;    
+            $logterm(`Warning: native crypto hash functions did fail for method '${$strlen(method)?method:'SHA256'}'`) ;    
             ret = null ;
         }
     }
@@ -268,33 +268,34 @@ export interface TSHashOptions {
 /** @deprecated use TSHashOptions */
 export type $hashOptions = TSHashOptions ;
 
+// $slowhash() pure TypeScript implementations, by hash method. A Map (and not a dictionary)
+// so only the exact method strings match: no prototype keys ('toString', '__proto__'…)
+// and no String objects or other values converted to a method name
+const __TSSlowHashFunctions = new Map<unknown, { string:(data:Uint8Array) => string, data:(data:Uint8Array) => Uint8Array }>([
+    [SHA256, { string:TSCrypto.sha256String, data:TSCrypto.sha256 }],
+    [SHA512, { string:TSCrypto.sha512String, data:TSCrypto.sha512 }],
+    [SHA1,   { string:TSCrypto.sha1String,   data:TSCrypto.sha1 }],
+    [SHA224, { string:TSCrypto.sha224String, data:TSCrypto.sha224 }],
+    [SHA384, { string:TSCrypto.sha384String, data:TSCrypto.sha384 }]
+]) ;
+
 // $slowhash() is 5 to 7 times slower than node.js implementation
 // which, considering, is not so bad, since node.js implementation is written in C
-export function $slowhash(source: string | TSDataLike, options:TSHashOptions = {}):string|Uint8Array {
+export function $slowhash(source: string | TSDataLike, options?:Nullable<TSHashOptions>):string|Uint8Array {
+    if (!$ok(options)) { options = {}; }
     const buf = _uint8ArrayFromStringOrDataLike('$slowhash()', source, options.encoding) ;
     const outstring = !options.dataOutput ;
-    if (!$ok(options.method) || options.method === SHA256) {
-        return outstring ? TSCrypto.sha256String(buf) : TSCrypto.sha256(buf) ;
+    const method = options.method ;
+    const hashers = __TSSlowHashFunctions.get($ok(method) ? method : SHA256) ;
+    if (!hashers) {
+        TSError.throw(`$slowHash() : ${method} hashing method is unknown`, { source:source, options:options }) ;
     }
-    else if (options.method === SHA512) {
-        return outstring ? TSCrypto.sha512String(buf) : TSCrypto.sha512(buf) ;
-    }
-    else if (options.method === SHA1) {
-        return outstring ? TSCrypto.sha1String(buf) : TSCrypto.sha1(buf) ;
-    }
-    else if (options.method === SHA224) {
-        return outstring ? TSCrypto.sha224String(buf) : TSCrypto.sha224(buf) ;
-    }
-    else if (options.method === SHA384) {
-        return outstring ? TSCrypto.sha384String(buf) : TSCrypto.sha384(buf) ;
-    }
-
-    TSError.throw(`$slowHash() : ${options.method} hashing method is unknown`, { source:source, options:options }) ;
+    return outstring ? hashers.string(buf) : hashers.data(buf) ;
 }
 
 export async function $hashfile(filePath: Nullable<string>, method?: Nullable<HashMethod>): Promise<string | null> {
     TSError.assertNotInBrowser('$hashfile') ;
-    if (!$length(filePath)) { return null ; }
+    if (!$strlen(filePath)) { return null ; }
     const hash = _createHash(method) ;
     return new Promise(resolve => {
         try {
@@ -314,7 +315,8 @@ export async function $hashfile(filePath: Nullable<string>, method?: Nullable<Ha
 // range is an exact multiple of `max` before the final modulo. The byte source
 // is _randomBytes() (provider / node crypto / globalThis.crypto, or a TSError).
 export function $random(max?: Nullable<number>): uint {
-    let m:number = $unsigned(max) ; if (!m) { m = UINT32_MAX ; }
+    // a finite positive max is floored (2.5 behaves like 2, 0.5 like 1)
+    let m:number = $isnumber(max) && max > 0 ? Math.max(1, Math.floor(max)) : $unsigned(max) ; if (!m) { m = UINT32_MAX ; }
     m = Math.min(m, UINT_MAX) ;
     if (m <= 1) { return 0 as uint ; }
 
@@ -363,14 +365,18 @@ export type $passwordOptions = TSPasswordOptions ;
 // this function is not made to generate arbitrary random buffers, so the
 // generated password length is limited to 64 characters
 export const TS_MAX_PASSWORD_LENGTH = 64
-export function $password(len:number, opts: TSPasswordOptions = {}):string 
+export function $password(len:number, opts?: Nullable<TSPasswordOptions>):string 
 {
+    if (!$ok(opts)) { opts = {}; }
     if (!opts.usesLowercase && !opts.usesDigits && !opts.usesSpecials && !opts.usesUppercase) {
         opts = { ...opts, usesLowercase:true } ; // the caller options are left unchanged (they used to be modified)
     }
 
     const minLen = Math.max((!opts.usesLowercase?0:1)+(!opts.usesUppercase?0:1)+(!opts.usesDigits?0:1)+(!opts.usesSpecials?0:1), 3) ; 
-    if (len < minLen) {
+    if (!$isunsigned(len)) {
+        TSError.throw(`$password(): asked length should be an unsigned integer (${len})`, { length:len, min:minLen, max:TS_MAX_PASSWORD_LENGTH, ... opts})
+    }
+    else if (len < minLen) {
         TSError.throw(`$password(): asked length is too short (${len}<${minLen}) for your generation options`, { length:len, min:minLen, max:TS_MAX_PASSWORD_LENGTH, ... opts})
     }
     else if (len > TS_MAX_PASSWORD_LENGTH) {

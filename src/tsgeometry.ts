@@ -1,5 +1,7 @@
-import { $hasproperties, $isarray, $isnumber, $isstring, $ok } from "./commons";
+import { $hasproperties } from "./commons";
+import { $isarray, $isnumber, $isstring, $ok } from "./core";
 import { $numcompare } from "./compare";
+import { $deepFreeze } from "./object";
 import { TSError } from "./tserrors";
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
@@ -92,7 +94,9 @@ export type TSDocumentFormat = 'min' | 'max' |
 export const A13min = TSmm2Pixels(9);
 export const A0x4max = TSmm2Pixels(2378);
 
-export const TSDocumentFormats:{[key in TSDocumentFormat]:TSSize} = {
+// TSDocumentFormats is shared by the whole application and its entries are returned by reference
+// (TSAssertFormat()...): the table and each of its { w, h } entries are frozen so they cannot be corrupted
+export const TSDocumentFormats:{[key in TSDocumentFormat]:TSSize} = /*#__PURE__*/ $deepFreeze({
     'min':                      { w:A13min,                 h:A13min },
     'max':                      { w:A0x4max,                h:A0x4max }, 
     'letter':                   { w:TSInches2Pixels(8.5),   h:TSInches2Pixels(11)   },
@@ -335,12 +339,26 @@ export const TSDocumentFormats:{[key in TSDocumentFormat]:TSSize} = {
     'c-format-landscape':       { w:TSmm2Pixels(216),       h:TSmm2Pixels(135)      },
     'pdf-min':                  { w:TSInches2Pixels(0.04),  h:TSInches2Pixels(0.04) }, // ± 1 mm x 1 mm
     'pdf-max':                  { w:TSInches2Pixels(200),   h:TSInches2Pixels(200)  }  // ± 5,08 m x 5,08 m
-} ;
+}) ;
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 
 export interface TSFrame extends TSPoint, TSSize {} // the 'interface' version of a TSRect
+export type TSRectLike = TSFrame | TSRect | number[] ;
 
+/**
+ * A rectangle defined by its origin (x, y) and its size (w, h), w and h being positive or null.
+ *
+ * Operands: the methods taking a rect accept a TSRect, a TSFrame ({ x, y, w, h }) or a
+ * [x, y, w, h] array; the methods taking a point accept a TSPoint ({ x, y }) or a [x, y] array.
+ *
+ * Invalid operands policy:
+ * - the methods building a rect (union(), intersection() and their aliases) throw a TSError
+ *   for an invalid operand (a null or undefined operand gives a copy of the rect) ;
+ * - the predicates (contains(), containsPoint(), containsRect(), containedIn(), intersects(),
+ *   isEqual() and their aliases) never throw: they answer false for an invalid operand
+ *   (null and undefined included).
+ */
 export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect> {
     // ignoring affectation warnings because setting is made in this._setInternalValues()
     // @ts-ignore
@@ -374,7 +392,7 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
                 this._setInternalValues('one or more bad number parameter', arguments[0], arguments[1], arguments[2], arguments[3]) ;
                 break ;
             default:
-                TSError.throw('TSRect.constructor() : too much arguments', { arguments:Array.from(arguments)}) ;
+                TSError.throw('TSRect.constructor(): too much arguments', { arguments:Array.from(arguments)}) ;
         }
     }
 
@@ -396,18 +414,18 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
             this._setInternalValues('bad TSFrame parameter', f.x, f.y, f.w, f.h) ;
         }
         else {
-            TSError.throw('TSRect.constructor() : should have a TSRect, a TSFrame or a document format parameter', { arguments:args }) ;
+            TSError.throw('TSRect.constructor(): should have a TSRect, a TSFrame or a document format parameter', { arguments:args }) ;
         }
     }
 
     // a TSPoint and a TSSize or a document format
     private _initWithOriginAndSize(origin:any, size:any, args:any[]) {
         if (!$comformsToPoint(origin)) {
-            TSError.throw('TSRect.constructor() : 1st parameter is not a TSPoint', { arguments:args }) ;
+            TSError.throw('TSRect.constructor(): 1st parameter is not a TSPoint', { arguments:args }) ;
         }
         const s = $isstring(size) ? TSDocumentFormats[size as TSDocumentFormat] : size as TSSize ;
         if (!$conformsToSize(s)) {
-            TSError.throw('TSRect.constructor() : 2nd parameter is not a TSSize', { arguments:args }) ;
+            TSError.throw('TSRect.constructor(): 2nd parameter is not a TSSize', { arguments:args }) ;
         }
         const p = origin as TSPoint ;
         this._setInternalValues('bad TSPoint+(TSSize or TSDocumentFormat) 2 parameters', p.x, p.y, s.w, s.h) ;
@@ -424,7 +442,7 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
             this._setInternalValues('bad [point, number, number] parameters', p.x, p.y, a1, a2) ;
         }
         else {
-            TSError.throw('TSRect.constructor() : bad TSPoint, TSSize or number parameter', { arguments:args }) ;
+            TSError.throw('TSRect.constructor(): bad TSPoint, TSSize or number parameter', { arguments:args }) ;
         }
     }
 
@@ -444,89 +462,117 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
 
     public get isEmpty():boolean  { return !(this.w > 0 && this.h > 0) ; }
 
-    public contains(p:Nullable<TSPoint|TSRect|number[]>):boolean {
-        if (p instanceof TSRect) {
-            const r = p as TSRect ;
-            return !r.isEmpty && this.minX <= r.minX && this.minY <= r.minY && this.maxX >= r.maxX && this.maxY >= r.maxY ;
+    /**
+     * Tells if a point or a rect is contained in this rect. A TSRect, a TSFrame or a 4 elements array
+     * is tested as a rect (an empty rect is never contained), a TSPoint or a 2 elements array as a point
+     * (the borders belong to the rect).
+     * @returns false for an invalid parameter (null and undefined included). Never throws.
+     */
+    public contains(p:Nullable<TSPoint|TSRectLike>):boolean {
+        if (!$ok(p)) { return false ; }
+        if ($isarray(p) ? p.length === 4 : $conformsToFrame(p)) {
+            return _rectContainsRect(this, _rectOrNull(p)) ;
         }
-        if ($isarray(p)) {
-            if ((p.length === 2 || p.length === 4) && $isnumber(p[0]) && $isnumber(p[1]) && (p.length === 2 || ($isnumber(p[2]) && $isnumber(p[3]) && p[2] >= 0 && p[3]>=0))) {
-                return p.length === 2 ? this.contains({x:p[0], y:p[1]}) : this.contains(new TSRect(p[0], p[1], p[2], p[3]))
-            }
-            return false ;
-        }
-        return $comformsToPoint(p) ? (p as TSPoint).x >= this.minX && (p as TSPoint).x <= this.maxX && (p as TSPoint).y >= this.minY && (p as TSPoint).y <= this.maxY : false ;
+        return _rectContainsPoint(this, _pointOrNull(p)) ;
     }
 
+    /**
+     * Tells if a point is contained in this rect (the borders belong to the rect).
+     * The parameter is always read as a point: an object with x and y (a TSFrame or
+     * a TSRect gives its origin) or a [x, y] array.
+     * @returns false for an invalid parameter (null and undefined included). Never throws.
+     */
     public containsPoint(p:Nullable<TSPoint|number[]>):boolean {
-        if ($isarray(p) && p.length !== 2) { return false ; }
-        return this.contains(p) ;
+        return $ok(p) && _rectContainsPoint(this, _pointOrNull(p)) ;
     }
 
-    public containsRect(p:Nullable<TSRect|number[]>):boolean {
-        if ($isarray(p) && p.length !== 4) { return false ; }
-        return this.contains(p) ;
+    /**
+     * Tells if a rect (a TSRect, a TSFrame or a [x, y, w, h] array) is contained in this rect.
+     * An empty rect is never contained.
+     * @returns false for an invalid parameter (null and undefined included). Never throws.
+     */
+    public containsRect(p:Nullable<TSRectLike>):boolean {
+        return $ok(p) && _rectContainsRect(this, _rectOrNull(p)) ;
     }
 
-    public containedIn(r:Nullable<TSRect|number[]>):boolean {
+    /**
+     * Tells if this rect is contained in the given rect (a TSRect, a TSFrame or a [x, y, w, h] array).
+     * An empty rect is never contained.
+     * @returns false for an invalid parameter (null and undefined included). Never throws.
+     */
+    public containedIn(r:Nullable<TSRectLike>):boolean {
         if (!$ok(r)) { return false ; }
-        try { r = $isarray(r) ? new TSRect(r) : r ; }
-        catch { return false ; }
-
-        return r.contains(this) ;
+        const rect = _rectOrNull(r) ;
+        return $ok(rect) && _rectContainsRect(rect!, this) ;
     }
-    public containedInRect(r:Nullable<TSRect|number[]>):boolean { return this.containedIn(r) ; }
+    public containedInRect(r:Nullable<TSRectLike>):boolean { return this.containedIn(r) ; }
 
-    public intersects(r:Nullable<TSRect|number[]>):boolean {
+    /**
+     * Tells if this rect and the given rect (a TSRect, a TSFrame or a [x, y, w, h] array) have a common
+     * part with a non null area (rects which only touch each other do not intersect, an empty rect
+     * intersects nothing). r1.intersects(r2) is true if and only if r1.intersection(r2) is not empty.
+     * @returns false for an invalid parameter (null and undefined included). Never throws.
+     */
+    public intersects(r:Nullable<TSRectLike>):boolean {
         if (!$ok(r)) { return false ; }
-
-        try { r = $isarray(r) ? new TSRect(r) : r ; }
-        catch { return false ; }
-
-        return !(this.maxX <= r.minX || r.maxX <= this.minX || this.maxY <= r.minY || r.maxY <= this.minY || this.isEmpty || r.isEmpty) ;
+        const rect = _rectOrNull(r) ;
+        return $ok(rect) && !_rectIntersection(this, rect!).isEmpty ;
     }
-    public intersectsRect(r:Nullable<TSRect|number[]>):boolean { return this.intersects(r) ; }
+    public intersectsRect(r:Nullable<TSRectLike>):boolean { return this.intersects(r) ; }
 
-    public intersection(r:Nullable<TSRect|number[]>):TSRect {
-        let rect = new TSRect() ;
-        if (!$ok(r)) { return rect ; }
-        try { r = $isarray(r) ? new TSRect(r) : r ; }
-        catch { return rect ; }
-
-        if (this.maxX <= r.minX || r.maxX <= this.minX || this.maxY <= r.minY || r.maxY <= this.minY) {
-            return rect ;
-        }
-
-        rect.x = Math.max(this.minX, r.minX) ;
-        rect.y = Math.max(this.minY, r.minY) ;
-        rect.w = Math.min(this.maxX, r.maxX) - rect.x ;
-        rect.h = Math.min(this.maxY, r.maxY) - rect.y ;
-
-        return rect ;
+    /**
+     * Returns the intersection of this rect and the given rect (a TSRect, a TSFrame or a [x, y, w, h] array),
+     * always as a new TSRect.
+     *
+     * When the two rects have no common part with a non null area (disjoint rects, rects which only
+     * touch each other, or an empty operand), the result is always the canonical empty rect
+     * { x:0, y:0, w:0, h:0 }, whatever the origins and the emptiness of the operands. So the result is
+     * either contained in both operands, or this canonical empty rect; the method is commutative
+     * and r1.intersection(r2).isEmpty is the same as !r1.intersects(r2).
+     *
+     * A null or undefined parameter means "no constraint": the method returns a copy of this rect
+     * (like TSRange.intersectionRange() and TSRangeSet.intersection()), while intersects(null) is false.
+     * @throws TSError for an array which is not a valid [x, y, w, h] rect definition, or for a parameter
+     * which is neither a TSRect, a valid TSFrame nor an array.
+     */
+    public intersection(r:Nullable<TSRectLike>):TSRect {
+        if (!$ok(r)) { return this.clone() ; }
+        return _rectIntersection(this, _rectOperand(r, "intersection")) ;
     }
-    public intersectionRect(r:Nullable<TSRect|number[]>):TSRect { return this.intersection(r) ; }
+    public intersectionRect(r:Nullable<TSRectLike>):TSRect { return this.intersection(r) ; }
 
-    public union(r:Nullable<TSRect|number[]>):TSRect {
+    /**
+     * Returns the smallest rect containing this rect and the given rect (a TSRect, a TSFrame
+     * or a [x, y, w, h] array), always as a new TSRect. An empty operand is ignored: if only one of
+     * the two rects is empty, the result is a copy of the other one. If both rects are empty, the
+     * result is the canonical empty rect { x:0, y:0, w:0, h:0 } (like intersection()), whatever their
+     * origins, so that the method stays commutative.
+     *
+     * A null or undefined parameter gives a copy of this rect.
+     * @throws TSError for an array which is not a valid [x, y, w, h] rect definition, or for a parameter
+     * which is neither a TSRect, a valid TSFrame nor an array.
+     */
+    public union(r:Nullable<TSRectLike>):TSRect {
         if (!$ok(r))      { return this.clone() ; }
-        r = $isarray(r) ? new TSRect(r) : r ;
+        const other = _rectOperand(r, "union") ;
 
-        if (this.isEmpty) { return r.clone() ; } // r may be empty here. We clone it anyway.
-        if (r.isEmpty)    { return this.clone() ; }
+        if (this.isEmpty)     { return other.isEmpty ? new TSRect() : other.clone() ; } // 2 empty rects: the canonical empty rect
+        if (other.isEmpty)    { return this.clone() ; }
 
         let rect = new TSRect() ;
 
-        rect.x = Math.min(this.minX, r.minX) ;
-        rect.y = Math.min(this.minY, r.minY) ;
-        rect.w = Math.max(this.maxX, r.maxX) - rect.x ;
-        rect.h = Math.max(this.maxY, r.maxY) - rect.y ;
+        rect.x = Math.min(this.minX, other.minX) ;
+        rect.y = Math.min(this.minY, other.minY) ;
+        rect.w = Math.max(this.maxX, other.maxX) - rect.x ;
+        rect.h = Math.max(this.maxY, other.maxY) - rect.y ;
 
         return rect ;
     }
-    public unionRect(r:Nullable<TSRect|number[]>):TSRect { return this.union(r) ; }
+    public unionRect(r:Nullable<TSRectLike>):TSRect { return this.union(r) ; }
 
     public offset(xOffset:number, yOffset:number):TSRect {
         if (!$isnumber(xOffset) || !$isnumber(yOffset)) {
-            TSError.throw('TSRect.offset() : invalid offset parameter', { xOffset:xOffset, yOffset:yOffset}) ;
+            TSError.throw('TSRect.offset(): invalid offset parameter', { xOffset:xOffset, yOffset:yOffset}) ;
         }
         return new TSRect(this.minX+xOffset, this.minY+yOffset, this.width, this.height) ;
     }
@@ -534,7 +580,7 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
 
     public inset(insetWidth:number, insetHeight:number):TSRect {
         if (!$isnumber(insetWidth) || !$isnumber(insetHeight)) {
-            TSError.throw('TSRect.inset() : invalid inset parameter', { insetWidth:insetWidth, insetHeight:insetHeight}) ;
+            TSError.throw('TSRect.inset(): invalid inset parameter', { insetWidth:insetWidth, insetHeight:insetHeight}) ;
         }
         return new TSRect(this.minX-insetWidth, this.minY-insetHeight, this.width + insetWidth*2, this.height + insetHeight*2) ;
     }
@@ -587,7 +633,7 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
                        [new TSRect(x, this.maxY-amount, w, amount), new TSRect(x, y, w, h - amount)] ;
             default:
                 // we should never be here, but ...
-                TSError.throw('TSRect.divide() : bad edge parameter', { amount:amount, edge:edge}) ;
+                TSError.throw('TSRect.divide(): bad edge parameter', { amount:amount, edge:edge}) ;
         }
     }
     public divideRect(amount:number, edge:TSRectEdge):[TSRect,TSRect] { return this.divide(amount, edge) ; }
@@ -604,6 +650,8 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
     }
     // ============ TSObject conformance =============== 
 
+    // only a TSRect may be equal to a TSRect (a TSFrame or an array is never equal, so that
+    // isEqual() stays symmetric for $equal()). Never throws (false for any other value).
     public isEqual(other:any) : boolean 
     { return this === other || (other instanceof TSRect && other.minX === this.minX && other.maxX === this.maxX && other.minY === this.minY && other.maxY === this.maxY) ; }
 
@@ -624,9 +672,8 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
         return `{ x:${this.minX}, y:${this.minY}, w:${this.width}, h:${this.height} }` ; 
     }
 
-    // warning : dont use generated array to create new Rect because we did send the oposite points here
-    // QUESTION: should we return [x,y,w,h] here ? 
-    public toArray(): number[] { return [this.minX, this.minY, this.maxX, this.maxY] ; }
+    public toArray(): number[] { return [this.minX, this.minY, this.width, this.height] ; }
+    public minMaxArray(): number[] { return [this.minX, this.minY, this.maxX, this.maxY] ; }
 
     // ============ TSLeafInspect conformance =============== 
     public leafInspect():string { return this.toString() ; }
@@ -643,7 +690,7 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
             this.w = w ; this.h = h ;    
         }
         else {
-            TSError.throw(`TSRect.constructor() : ${message}`, { x:x, y:y, w:w, h:h}) ;
+            TSError.throw(`TSRect.constructor(): ${message}`, { x:x, y:y, w:w, h:h}) ;
         }
 
     }
@@ -682,15 +729,15 @@ export function TSAssertFormat(format:Nullable<TSDocumentFormat|TSSize>, opts:TS
     const defaultSize = TSValidSize(opts.defaultSize) ? opts.defaultSize! : TSDocumentFormats.a4 ;
     if (!TSValidSize(size)) { 
         if (opts.invalidSizeRaise) { 
-            TSError.throw('TSAssertFormat() : invalid size format', { size:size }) ;
+            TSError.throw('TSAssertFormat(): invalid size format', { size:size }) ;
         } 
         return defaultSize ; 
     }
 
     const min = TSValidSize(opts.minimalSize) ? opts.minimalSize! : TSDocumentFormats.min ;
     if (size!.w < min.w || size!.h < min.h) { 
-        if (opts.oversizeRaise) { 
-            TSError.throw('TSAssertFormat() : size format too small', { size:size, minimalSize:min }) ;
+        if (opts.undersizeRaise) { 
+            TSError.throw('TSAssertFormat(): size format too small', { size:size, minimalSize:min }) ;
         } 
         return min ;
     }
@@ -698,7 +745,7 @@ export function TSAssertFormat(format:Nullable<TSDocumentFormat|TSSize>, opts:TS
     const max = TSValidSize(opts.maximalSize) ? opts.maximalSize! : TSDocumentFormats.max ;
     if (size!.w > max.w || size!.h > max.h) {
         if (opts.oversizeRaise) { 
-            TSError.throw('TSAssertFormat() : size format too large', { size:size, maximalSize:max }) ;
+            TSError.throw('TSAssertFormat(): size format too large', { size:size, maximalSize:max }) ;
         } 
         return max ; 
     }
@@ -731,4 +778,47 @@ function _compareOrigins(aX:number, aY:number, bX:number, bY:number, otherY:numb
     if (aX < bX && aY < bY) { return Ascending ; }
     if (aX > bX && aY > bY) { return Descending ; }
     return undefined ; // same area but origins are not comparable
+}
+
+// a TSRect (returned as is), a valid TSFrame or a valid [x, y, w, h] array, or null
+function _rectOrNull(v:any):TSRect|null {
+    if (v instanceof TSRect) { return v ; }
+    if (($isarray(v) && v.length === 4) || $conformsToFrame(v)) {
+        try { return new TSRect(v) ; }
+        catch { return null ; }
+    }
+    return null ;
+}
+
+// the operand of the TSRect methods building a rect (union(), intersection()): throws on an invalid one
+function _rectOperand(v:any, fn:string):TSRect {
+    const r = _rectOrNull(v) ;
+    if (!$ok(r)) {
+        TSError.throw($isarray(v) ? `TSRect.${fn}(): invalid rect array parameter` : `TSRect.${fn}(): invalid parameter`, { parameter:v}) ;
+    }
+    return r ;
+}
+
+// a point with finite coordinates from an object with x and y or a [x, y] array, or null
+function _pointOrNull(v:any):TSPoint|null {
+    if ($isarray(v)) { return v.length === 2 && $isnumber(v[0]) && $isnumber(v[1]) ? { x:v[0], y:v[1] } : null ; }
+    return $comformsToPoint(v) && $isnumber(v.x) && $isnumber(v.y) ? v as TSPoint : null ;
+}
+
+function _rectContainsPoint(r:TSRect, p:TSPoint|null):boolean
+{ return $ok(p) && p!.x >= r.minX && p!.x <= r.maxX && p!.y >= r.minY && p!.y <= r.maxY ; }
+
+// an empty rect is never contained
+function _rectContainsRect(r:TSRect, o:TSRect|null):boolean
+{ return $ok(o) && !o!.isEmpty && r.minX <= o!.minX && r.minY <= o!.minY && r.maxX >= o!.maxX && r.maxY >= o!.maxY ; }
+
+// the intersection of 2 rects: the canonical empty rect (0, 0, 0, 0) when it has no area
+function _rectIntersection(a:TSRect, b:TSRect):TSRect {
+    const rect = new TSRect() ;
+    const x = Math.max(a.minX, b.minX), y = Math.max(a.minY, b.minY) ;
+    const maxX = Math.min(a.maxX, b.maxX), maxY = Math.min(a.maxY, b.maxY) ;
+    if (maxX <= x || maxY <= y) { return rect ; }
+    rect.x = x ; rect.y = y ;
+    rect.w = maxX - x ; rect.h = maxY - y ;
+    return rect ;
 }

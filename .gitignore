@@ -9,3 +9,5 @@ package-lock.json
 __*
 .vscode
 .VSCodeCounter
+.stryker-tmp
+reports

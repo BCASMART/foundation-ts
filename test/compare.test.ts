@@ -8,6 +8,7 @@ import { TSCouple } from "../src/tscouple";
 import { TSData } from "../src/tsdata";
 import { TSRange } from "../src/tsrange";
 import { TSDate } from "../src/tsdate";
+import { TSError } from "../src/tserrors";
 import { TSTest } from "../src/tstester";
 import { Ascending, Descending, Same, UINT_MAX } from "../src/types";
 
@@ -326,18 +327,28 @@ export const compareGroups = TSTest.group("Comparison functions", async (group) 
     group.unary("$equal() / $compare() are symmetric between an array and an object (1.8.13)", async(t) => {
         const inverse = (c:any) => c === Ascending ? Descending : (c === Descending ? Ascending : c) ;
         const data = new TSData(Buffer.from([0, 1, 2])) ;
-        const arrays:any[] = [[0, 1, 2], [0, 1], [0, 1, 2, 3], [0, 1, 3], [0, 0, 255], [256, 1, 2], [0, 1, 2.7], ['0', 1, 2], []] ;
+        const arrays:any[] = [[0, 1, 2], [0, 1], [0, 1, 2, 3], [0, 1, 3], [0, 0, 255], []] ;
         for (let i = 0 ; i < arrays.length ; i++) {
             const a = arrays[i] ;
             t.expect($equal(a, data), `$equal(array#${i}, data)`).is($equal(data, a)) ;
             t.expect($compare(a, data), `$compare(array#${i}, data)`).is(inverse($compare(data, a))) ;
         }
+        // 1.8.14: a plain array holding a non byte element throws a TSError in both orders (TSData decides)
+        const isTSError = (e:any) => e instanceof TSError ;
+        const malformed:any[] = [[256, 1, 2], [0, 1, 2.7], ['0', 1, 2], [-1], [Number.NaN], [0, null]] ;
+        for (let i = 0 ; i < malformed.length ; i++) {
+            const a = malformed[i] ;
+            t.expect(() => $equal(a, data), `$equal(malformed#${i}, data)`).throws(isTSError) ;
+            t.expect(() => $equal(data, a), `$equal(data, malformed#${i})`).throws(isTSError) ;
+            t.expect(() => $compare(a, data), `$compare(malformed#${i}, data)`).throws(isTSError) ;
+            t.expect(() => $compare(data, a), `$compare(data, malformed#${i})`).throws(isTSError) ;
+        }
         t.expect0($equal([0, 1, 2], data)).true() ;
         t.expect1($compare([0, 1, 2], data)).is(Same) ;
         t.expect2($compare([0, 1], data)).is(Ascending) ;
         t.expect3($compare([0, 1, 3], data)).is(Descending) ;
-        t.expect4($compare([256, 1, 2], data)).undef() ;
-        t.expect5($equal([256, 1, 2], data)).false() ;
+        t.expect4(() => $compare([256, 1, 2], data)).throws(/TSData\.compare\(\): element #0 \(256\) is not a byte/) ;
+        t.expect5(() => $equal([256, 1, 2], data)).throws(/TSData\.isEqual\(\): element #0 \(256\) is not a byte/) ;
         // unchanged with the objects which do not compare themselves with arrays
         const objects:any[] = [new Date(2024, 0, 1), new TSDate(2024, 1, 1), new Set([1]), new Map([[1, 1]]), new TSRange(0, 3), new TSCouple(1, 2), TSColor.rgb(1, 2, 3)] ;
         for (let i = 0 ; i < objects.length ; i++) {
@@ -361,23 +372,298 @@ export const compareGroups = TSTest.group("Comparison functions", async (group) 
         t.expectF($compare(Uint8Array.from([1, 2]), [1, 2])).undef() ;
     }) ;
 
-    group.unary("$bytescompare() / $bytesequal() with plain arrays holding non bytes (1.8.13)", async(t) => {
+    // 1.8.14: a plain array holding a non byte element throws a TSError (it returned false / undefined)
+    group.unary("$bytescompare() / $bytesequal() with plain arrays holding non bytes (1.8.13, throws since 1.8.14)", async(t) => {
+        const nb = (fn:string, i:number, v:string) => (e:any) => e instanceof TSError && e.message === `${fn}: element #${i} (${v}) is not a byte (an integer from 0 to 255).` ;
+        const EQ = '$bytesequal()', CMP = '$bytescompare()' ;
         const x = [1, 256] as any ;
-        t.expect0($bytesequal([256] as any, [256] as any)).false() ;
-        t.expect1($bytesequal([0, 1.5] as any, [0, 1.5] as any)).false() ;
-        t.expect2($bytesequal(x, x)).false() ;
+        t.expect0(() => $bytesequal([256] as any, [256] as any)).throws(nb(EQ, 0, '256')) ;
+        t.expect1(() => $bytesequal([0, 1.5] as any, [0, 1.5] as any)).throws(nb(EQ, 1, '1.5')) ;
+        t.expect2(() => $bytesequal(x, x)).throws(nb(EQ, 1, '256')) ;
         t.expect3($bytesequal([1, 2] as any, [1, 2] as any)).true() ;
         t.expect4($bytesequal([1, 2] as any, Uint8Array.from([1, 2]))).true() ;
-        t.expect5($bytesequal([1, 258] as any, Uint8Array.from([1, 2]))).false() ;
-        t.expect6($bytescompare([256] as any, [0] as any)).undef() ;
-        t.expect7($bytescompare([1, 2] as any, [2, 300] as any)).undef() ;
-        t.expect8($bytescompare(x, x)).undef() ;
+        t.expect5(() => $bytesequal([1, 258] as any, Uint8Array.from([1, 2]))).throws(nb(EQ, 1, '258')) ;
+        t.expect6(() => $bytescompare([256] as any, [0] as any)).throws(nb(CMP, 0, '256')) ;
+        t.expect7(() => $bytescompare([1, 2] as any, [2, 300] as any)).throws(nb(CMP, 1, '300')) ;
+        t.expect8(() => $bytescompare(x, x)).throws(nb(CMP, 1, '256')) ;
         t.expect9($bytescompare([1, 2] as any, [1, 3] as any)).is(Ascending) ;
         t.expectA($bytescompare(Uint8Array.from([1, 2, 3]), [1, 2] as any)).is(Descending) ;
-        t.expectB($bytescompare([0, 1, 2] as any, [0, 1, 2, 256] as any)).undef() ; // beyond the common part
+        t.expectB(() => $bytescompare([0, 1, 2] as any, [0, 1, 2, 256] as any)).throws(nb(CMP, 3, '256')) ; // beyond the common part
         t.expectC($bytesequal(null, null)).true() ;
         const u = Uint8Array.from([1, 2]) ;
         t.expectD($bytescompare(u, u)).is(Same) ;
         t.expectE($bytesequal(u, u)).true() ;
+    }) ;
+
+    group.unary("$bytescompare() / $bytesequal() check every element of each plain array (1.8.14)", async(t) => {
+        const nb = (fn:string, i:number, v:string) => (e:any) => e instanceof TSError && e.message === `${fn}: element #${i} (${v}) is not a byte (an integer from 0 to 255).` ;
+        const desc = (v:any) => typeof v === 'string' ? `'${v}'` : String(v) ;
+        const bad:any[] = [-1, 256, 1.5, Number.NaN, '1', null, undefined, {}] ;
+        const fns:[string, (a:any, b:any) => any][] = [['$bytesequal()', $bytesequal], ['$bytescompare()', $bytescompare]] ;
+        const others:any[] = [[0, 1, 2], [9, 9, 9], [0], [0, 1, 2, 3, 4], [], Uint8Array.from([0, 1, 2]), Buffer.from([7]), new Uint8Array(0)] ;
+        let n = 0 ;
+        for (const [fn, f] of fns) {
+            for (const v of bad) {
+                for (const pos of [0, 2, 4]) { // first, middle, last position
+                    const a:any[] = [0, 1, 2, 3, 4] ; a[pos] = v ;
+                    for (const o of others) {
+                        t.expect(() => f(a, o), `${fn}-a-${desc(v)}-${pos}-${n}`).throws(nb(fn, pos, desc(v))) ;
+                        t.expect(() => f(o, a), `${fn}-b-${desc(v)}-${pos}-${n}`).throws(nb(fn, pos, desc(v))) ;
+                        n++ ;
+                    }
+                    t.expect(() => f(a, a), `${fn}-same-${desc(v)}-${pos}`).throws(nb(fn, pos, desc(v))) ;
+                }
+            }
+            // the first argument is checked first, then the second one
+            t.expect(() => f([0, 300], [-1, 0]), `${fn}-order`).throws(nb(fn, 1, '300')) ;
+            t.expect(() => f([0, 1], [0, 1, 2, -1]), `${fn}-longer`).throws(nb(fn, 3, '-1')) ;
+            t.expect(() => f([5, 1, 2, -1], [0]), `${fn}-afterdiff`).throws(nb(fn, 3, '-1')) ;
+        }
+        // valid arrays and typed arrays still work
+        t.expect0($bytesequal([0, 255] as any, [0, 255] as any)).true() ;
+        t.expect1($bytesequal([0, 255] as any, Buffer.from([0, 255]))).true() ;
+        t.expect2($bytesequal(Uint8Array.from([0, 255]), [0, 254] as any)).false() ;
+        t.expect3($bytesequal([] as any, new Uint8Array(0))).true() ;
+        t.expect4($bytesequal([0] as any, [0, 1] as any)).false() ;
+        t.expect5($bytescompare([0, 255] as any, Buffer.from([0, 255]))).is(Same) ;
+        t.expect6($bytescompare([0, 254] as any, [0, 255] as any)).is(Ascending) ;
+        t.expect7($bytescompare(Uint8Array.from([1]), [0, 255] as any)).is(Descending) ;
+        t.expect8($bytescompare([] as any, [] as any)).is(Same) ;
+        t.expect9($bytescompare(Buffer.from([1, 2]), Uint8Array.from([1, 2]))).is(Same) ;
+        t.expectA($bytesequal(Buffer.from([1, 2]), Uint8Array.from([1, 3]))).false() ;
+        // null / undefined are unchanged (no check of the other argument)
+        t.expectB($bytesequal(null, [256] as any)).false() ;
+        t.expectC($bytescompare([256] as any, undefined)).undef() ;
+        t.expectD($bytesorder(null, [256] as any)).is(Ascending) ;
+        t.expectE(() => $bytesorder([256] as any, [0] as any)).throws(nb('$bytescompare()', 0, '256')) ;
+    }) ;
+
+    // 1.8.14: only byte containers are accepted. A plain array is always checked first, whatever the other argument
+    group.unary("$bytesequal() / $bytescompare() / $bytesorder() only accept byte containers (1.8.14)", async(t) => {
+        const nb = (fn:string, i:number, v:string) => (e:any) => e instanceof TSError && e.message === `${fn}: element #${i} (${v}) is not a byte (an integer from 0 to 255).` ;
+        const impossible = (e:any) => e instanceof TSError && e.message === 'Impossible to order elements A and B' ;
+        const eq = $bytesequal as (a:any, b:any) => boolean ;
+        const cmp = $bytescompare as (a:any, b:any) => any ;
+        const ord = $bytesorder as (a:any, b:any) => any ;
+        const nonContainers:[string, any][] = [
+            ['0', 0], ['5', 5], ['NaN', Number.NaN], ["''", ''], ["'a'", 'a'], ['true', true], ['false', false], ['{}', {}],
+            ['array-like', { length:2, 0:1, 1:2 }], ['function', (x:any, y:any) => x + y], ['Symbol', Symbol('s')], ['BigInt', BigInt(10)],
+            ['Date', new Date(0)], ['RegExp', /a/], ['Map', new Map([[1, 2]])], ['Set', new Set([1, 2])],
+            ['Int8Array', Int8Array.of(1, 2)], ['Uint16Array', Uint16Array.of(1, 2)], ['Int16Array', Int16Array.of(1, 2)],
+            ['Uint32Array', Uint32Array.of(1, 2)], ['Int32Array', Int32Array.of(1, 2)], ['Float32Array', Float32Array.of(1, 2)],
+            ['Float64Array', Float64Array.of(1, 2)], ['BigInt64Array', BigInt64Array.of(BigInt(1))],
+        ] ;
+        const containers:[string, any][] = [
+            ['[1,2]', [1, 2]], ['[]', []], ['Uint8Array', Uint8Array.of(1, 2)], ['empty Uint8Array', new Uint8Array(0)],
+            ['Buffer', Buffer.from([1, 2])], ['ArrayBuffer', Uint8Array.of(1, 2).buffer], ['TSData', new TSData(Buffer.from([1, 2]))],
+            ['Uint8ClampedArray', Uint8ClampedArray.of(1, 2)], ['DataView', new DataView(Uint8Array.of(1, 2).buffer)],
+        ] ;
+        for (const [n, v] of nonContainers) {
+            // never equal, even to itself, never comparable, never orderable
+            t.expect(eq(v, v), `nc-eq-same-${n}`).false() ;
+            t.expect(cmp(v, v), `nc-cmp-same-${n}`).undef() ;
+            t.expect(() => ord(v, v), `nc-ord-same-${n}`).throws(impossible) ;
+            for (const [m, w] of [...containers, ...nonContainers]) {
+                if (v === w) { continue ; }
+                t.expect(eq(v, w), `nc-eq-${n}-${m}`).false() ;
+                t.expect(eq(w, v), `nc-eq-${m}-${n}`).false() ;
+                t.expect(cmp(v, w), `nc-cmp-${n}-${m}`).undef() ;
+                t.expect(cmp(w, v), `nc-cmp-${m}-${n}`).undef() ;
+                t.expect(() => ord(v, w), `nc-ord-${n}-${m}`).throws(impossible) ;
+                t.expect(() => ord(w, v), `nc-ord-${m}-${n}`).throws(impossible) ;
+            }
+            // null and undefined are unchanged
+            t.expect(eq(null, v), `nc-eq-null-${n}`).false() ;
+            t.expect(cmp(v, undefined), `nc-cmp-undef-${n}`).undef() ;
+            t.expect(ord(null, v), `nc-ord-null-${n}`).is(Ascending) ;
+            t.expect(ord(v, undefined), `nc-ord-undef-${n}`).is(Descending) ;
+        }
+
+        // a malformed plain array throws in both positions, whatever the other argument
+        const bad = [1, 256] ;
+        for (const [m, w] of [['same', bad] as [string, any], ...containers, ...nonContainers]) {
+            t.expect(() => eq(bad, w), `bad-eq-a-${m}`).throws(nb('$bytesequal()', 1, '256')) ;
+            t.expect(() => eq(w, bad), `bad-eq-b-${m}`).throws(nb('$bytesequal()', 1, '256')) ;
+            t.expect(() => cmp(bad, w), `bad-cmp-a-${m}`).throws(nb('$bytescompare()', 1, '256')) ;
+            t.expect(() => cmp(w, bad), `bad-cmp-b-${m}`).throws(nb('$bytescompare()', 1, '256')) ;
+            t.expect(() => ord(bad, w), `bad-ord-a-${m}`).throws(nb('$bytescompare()', 1, '256')) ;
+            t.expect(() => ord(w, bad), `bad-ord-b-${m}`).throws(nb('$bytescompare()', 1, '256')) ;
+        }
+        t.expect0(eq(null, null)).true() ;
+        t.expect1(eq(undefined, undefined)).true() ;
+        t.expect2(eq(null, undefined)).false() ;
+        t.expect3(cmp(null, null)).undef() ;
+        t.expect4(ord(null, undefined)).is(Same) ;
+        t.expect5(ord(null, bad)).is(Ascending) ;
+        t.expect6(ord(bad, null)).is(Descending) ;
+    }) ;
+
+    group.unary("$bytesequal() / $bytescompare() / $bytesorder() between every kind of byte container (1.8.14)", async(t) => {
+        const eq = $bytesequal as (a:any, b:any) => boolean ;
+        const cmp = $bytescompare as (a:any, b:any) => any ;
+        const ord = $bytesorder as (a:any, b:any) => any ;
+        const inv = (c:any) => c === Same ? Same : (c === Ascending ? Descending : Ascending) ;
+        const kinds:[string, (b:number[]) => any][] = [
+            ['array', b => [...b]],
+            ['Uint8Array', b => Uint8Array.from(b)],
+            ['unaligned Uint8Array', b => { const u = new Uint8Array(b.length + 1) ; u.set(b, 1) ; return u.subarray(1) ; }],
+            ['Buffer', b => Buffer.from(b)],
+            ['ArrayBuffer', b => Uint8Array.from(b).buffer],
+            ['TSData', b => new TSData(Buffer.from(b))],
+            ['TSData with a larger capacity', b => { const d = new TSData(b.length + 50) ; d.appendBytes(b as any) ; d.appendBytes([7, 7] as any) ; d.length = b.length ; return d ; }],
+            ['Uint8ClampedArray', b => Uint8ClampedArray.from(b)],
+            ['DataView', b => { const u = new Uint8Array(b.length + 3) ; u.set(b, 3) ; return new DataView(u.buffer, 3, b.length) ; }],
+        ] ;
+        if (typeof SharedArrayBuffer === 'function') {
+            kinds.push(['SharedArrayBuffer', b => { const s = new SharedArrayBuffer(b.length) ; new Uint8Array(s).set(b) ; return s ; }]) ;
+        }
+        const big:number[] = [] ; for (let i = 0 ; i < 1000 ; i++) { big.push((i * 7) % 256) ; }
+        const changed = (i:number, v:number) => { const c = [...big] ; c[i] = v ; return c ; } ;
+        const cases:[string, number[], number[], number][] = [
+            ['equal', [1, 2, 3], [1, 2, 3], Same],
+            ['prefix', [1, 2], [1, 2, 3], Ascending],
+            ['different byte', [1, 2, 4], [1, 2, 3], Descending],
+            ['empty', [], [], Same],
+            ['empty prefix', [], [0], Ascending],
+            ['first byte', [255], [0, 0], Descending],
+            ['big equal', big, [...big], Same],
+            ['big prefix', big.slice(0, 999), big, Ascending],
+            ['big middle byte', changed(500, 255), big, Descending],
+            ['big last byte', big, changed(999, 255), Ascending],
+        ] ;
+        for (const [ka, fa] of kinds) {
+            for (const [kb, fb] of kinds) {
+                for (const [c, x, y, expected] of cases) {
+                    const a = fa(x), b = fb(y), n = `${ka}-${kb}-${c}` ;
+                    t.expect(eq(a, b), `eq-${n}`).is(expected === Same) ;
+                    t.expect(eq(b, a), `eq-rev-${n}`).is(expected === Same) ;
+                    t.expect(cmp(a, b), `cmp-${n}`).is(expected) ;
+                    t.expect(cmp(b, a), `cmp-rev-${n}`).is(inv(expected)) ;
+                    t.expect(ord(a, b), `ord-${n}`).is(expected) ;
+                }
+            }
+            const a = fa([1, 2]) ;
+            t.expect(eq(a, a), `eq-same-${ka}`).true() ;
+            t.expect(cmp(a, a), `cmp-same-${ka}`).is(Same) ;
+        }
+        // only the logical bytes of a TSData are compared
+        const d = new TSData(100) ; d.appendBytes([1, 2, 3] as any) ;
+        t.expect0(eq(d, [1, 2, 3])).true() ;
+        t.expect1(cmp(d, Uint8Array.of(1, 2, 3, 0))).is(Ascending) ;
+        d.length = 2 ;
+        t.expect2(eq(d, [1, 2])).true() ;
+        t.expect3(cmp(d, [1, 2, 3])).is(Ascending) ;
+        // a detached ArrayBuffer is empty (no TypeError)
+        const ab = new ArrayBuffer(2) ;
+        if (typeof (ab as any).transfer === 'function') {
+            (ab as any).transfer() ;
+            t.expect4(eq(ab, [])).true() ;
+            t.expect5(cmp(ab, [1])).is(Ascending) ;
+        }
+    }) ;
+
+    group.unary("$equal()/$compare() with binary views (1.8.14)", async(t) => {
+        const inv = (c:any) => c === Same || c === undefined ? c : (c === Ascending ? Descending : Ascending) ;
+        // the typed arrays used to be read as copies of their elements truncated to bytes, and a DataView as empty
+        t.expect0($equal(Uint16Array.of(300), Uint8Array.of(44))).false() ;
+        t.expect1($compare(Uint16Array.of(300), Uint8Array.of(44))).undef() ;
+        t.expect2($equal(Int8Array.of(-1), Uint8Array.of(255))).false() ;
+        t.expect3($compare(Int8Array.of(-1), Uint8Array.of(255))).undef() ;
+        t.expect4($equal(Uint16Array.of(300), Uint16Array.of(44))).false() ;
+        t.expect5($compare(Uint16Array.of(300), Uint16Array.of(44))).is(Descending) ;
+        t.expect6($equal(new DataView(Uint8Array.of(1).buffer), new DataView(Uint8Array.of(9, 9).buffer))).false() ;
+        t.expect7($compare(new DataView(Uint8Array.of(1).buffer), new DataView(Uint8Array.of(9, 9).buffer))).is(Ascending) ;
+        t.expect8($compare(Uint8Array.of(1, 2).buffer, new DataView(Uint8Array.of(1, 2).buffer))).is(Same) ;
+        t.expect9($equal(new DataView(Uint8Array.of(1, 2).buffer), new Uint8Array(0))).false() ;
+
+        // byte containers of any kinds are equal or compared by their bytes, in both orders
+        const kinds:[string, (b:number[]) => any][] = [
+            ['Uint8Array', b => Uint8Array.from(b)],
+            ['Uint8Array with an offset', b => { const u = new Uint8Array(b.length + 1) ; u.set(b, 1) ; return u.subarray(1) ; }],
+            ['Buffer', b => Buffer.from(b)],
+            ['Uint8ClampedArray', b => Uint8ClampedArray.from(b)],
+            ['ArrayBuffer', b => Uint8Array.from(b).buffer],
+            ['DataView with an offset', b => { const u = new Uint8Array(b.length + 3) ; u.fill(9) ; u.set(b, 3) ; return new DataView(u.buffer, 3, b.length) ; }],
+        ] ;
+        if (typeof SharedArrayBuffer === 'function') {
+            kinds.push(['SharedArrayBuffer', b => { const s = new SharedArrayBuffer(b.length) ; new Uint8Array(s).set(b) ; return s ; }]) ;
+        }
+        const big:number[] = [] ; for (let i = 0 ; i < 1000 ; i++) { big.push((i * 7) % 256) ; }
+        const bigChanged = [...big] ; bigChanged[999] = 255 ;
+        const cases:[string, number[], number[], number][] = [
+            ['equal', [1, 2, 3], [1, 2, 3], Same],
+            ['prefix', [1, 2], [1, 2, 3], Ascending],
+            ['different byte', [1, 2, 4], [1, 2, 3], Descending],
+            ['empty', [], [], Same],
+            ['empty prefix', [], [0], Ascending],
+            ['big equal', big, [...big], Same],
+            ['big last byte', big, bigChanged, Ascending],
+        ] ;
+        for (const [ka, fa] of kinds) {
+            for (const [kb, fb] of kinds) {
+                for (const [c, x, y, expected] of cases) {
+                    const a = fa(x), b = fb(y), n = `${ka}-${kb}-${c}` ;
+                    t.expect($equal(a, b), `eq-${n}`).is(expected === Same) ;
+                    t.expect($equal(b, a), `eq-rev-${n}`).is(expected === Same) ;
+                    t.expect($compare(a, b), `cmp-${n}`).is(expected) ;
+                    t.expect($compare(b, a), `cmp-rev-${n}`).is(inv(expected)) ;
+                }
+            }
+            // a byte container and a typed array which does not hold bytes are never equal nor comparable
+            for (const other of [Uint16Array.of(1, 2), Int8Array.of(1, 2), Float64Array.of(1, 2)]) {
+                const n = `${ka}-${other[Symbol.toStringTag]}` ;
+                t.expect($equal(fa([1, 2]), other), `eq-${n}`).false() ;
+                t.expect($equal(other, fa([1, 2])), `eq-rev-${n}`).false() ;
+                t.expect($compare(fa([1, 2]), other), `cmp-${n}`).undef() ;
+                t.expect($compare(other, fa([1, 2])), `cmp-rev-${n}`).undef() ;
+            }
+            // unchanged: a plain array is not equal to a byte container, nor comparable to it
+            t.expect($equal(fa([1, 2]), [1, 2]), `eq-array-${ka}`).false() ;
+            t.expect($equal([1, 2], fa([1, 2])), `eq-rev-array-${ka}`).false() ;
+            t.expect($compare(fa([1, 2]), [1, 2]), `cmp-array-${ka}`).undef() ;
+        }
+
+        // the other typed arrays are compared element by element (their values), with a typed array of the same type
+        t.expectA($equal(Uint16Array.of(300), Uint16Array.of(300))).true() ;
+        t.expectB($compare(Uint16Array.of(300), Uint16Array.of(300))).is(Same) ;
+        t.expectC($compare(Uint16Array.of(300), Uint16Array.of(301))).is(Ascending) ;
+        t.expectD($compare(Uint16Array.of(300, 1), Uint16Array.of(300))).is(Descending) ;
+        t.expectE($equal(Int8Array.of(-1), Int8Array.of(-1))).true() ;
+        t.expectF($compare(Int8Array.of(-1), Int8Array.of(1))).is(Ascending) ; // not 255 > 1
+        t.expectG($equal(Int32Array.of(-70000, 5), Int32Array.of(-70000, 5))).true() ;
+        t.expectH($compare(Uint32Array.of(0xFFFFFFFF), Uint32Array.of(1))).is(Descending) ;
+        t.expectI($equal(BigInt64Array.of(BigInt(-1)), BigInt64Array.of(BigInt(-1)))).true() ;
+        t.expectJ($compare(BigInt64Array.of(BigInt(-1)), BigInt64Array.of(BigInt(2)))).is(Ascending) ;
+        t.expectK($equal(new Uint16Array(0), new Uint16Array(0))).true() ;
+        t.expectL($compare(new Float32Array(0), Float32Array.of(1))).is(Ascending) ;
+        // the same semantic as $equal() and $compare() for numbers: -0 is 0, NaN is not equal to NaN nor comparable
+        t.expectM($equal(Float64Array.of(-0), Float64Array.of(0))).true() ;
+        t.expectN($compare(Float64Array.of(-0), Float64Array.of(0))).is(Same) ;
+        t.expectO($equal(Float64Array.of(1.5), Float64Array.of(1.5))).true() ;
+        t.expectP($compare(Float64Array.of(1.5), Float64Array.of(2.5))).is(Ascending) ;
+        t.expectQ($equal(Float64Array.of(Number.NaN), Float64Array.of(Number.NaN))).false() ;
+        t.expectR($compare(Float64Array.of(Number.NaN), Float64Array.of(Number.NaN))).undef() ;
+        t.expectS($compare(Float32Array.of(1, Number.NaN), Float32Array.of(1, 2))).undef() ;
+        t.expectT($compare(Float32Array.of(1, Number.NaN), Float32Array.of(2, 2))).is(Ascending) ; // 1 < 2 decides first
+        const f = Float64Array.of(Number.NaN) ;
+        t.expectU($equal(f, f)).true() ; // the same instance, like any object
+        t.expectV($equal(Float64Array.of(1, 2), Float64Array.of(1, 2).subarray(0, 1))).false() ;
+        // two different types are never equal nor comparable, even with the same values or the same bytes
+        const others:any[] = [Uint16Array.of(1), Int16Array.of(1), Int8Array.of(1), Uint32Array.of(1), Int32Array.of(1), Float32Array.of(1), Float64Array.of(1)] ;
+        const F16 = (globalThis as any).Float16Array ;
+        if (typeof F16 === 'function') {
+            others.push(F16.of(1)) ;
+            t.expectW($equal(F16.of(1.5), F16.of(1.5))).true() ;
+            t.expectX($compare(F16.of(1.5), F16.of(-1.5))).is(Descending) ;
+        }
+        for (const a of others) {
+            for (const b of others) {
+                const same = a[Symbol.toStringTag] === b[Symbol.toStringTag], n = `${a[Symbol.toStringTag]}-${b[Symbol.toStringTag]}` ;
+                t.expect($equal(a, b), `types-eq-${n}`).is(same) ;
+                t.expect($compare(a, b), `types-cmp-${n}`).is(same ? Same : undefined) ;
+            }
+        }
+        t.expectY($equal(new Uint16Array(0), new Int16Array(0))).false() ;
+        t.expectZ($compare(new Uint16Array(0), new Uint8Array(0))).undef() ;
     }) ;
 }) ;

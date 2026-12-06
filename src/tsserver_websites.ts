@@ -1,4 +1,4 @@
-import { $isstring, $isunsigned, $length, $ok, $value } from "./commons";
+import { $isstring, $isunsigned, $ok, $strlen, $value } from "./core";
 import { join, resolve, sep } from 'path'; // NOSONAR: no 'node:' prefix for webpack 5
 import { $ext, $isdirectory, $readBuffer } from "./fs";
 import { TSCache } from "./tscache";
@@ -24,7 +24,7 @@ export class TSStaticWebsite {
 
     constructor(uri:string, definition:TSWebSiteDefinition|string) {
         const def = $isstring(definition) ? { folder:definition } : definition ;
-        if (!$length(uri)) { 
+        if (!$strlen(uri)) { 
             TSError.throw(`TSStaticWebsite.constructor(): url not defined for folder '${def.folder}'`, { uri:uri, ...def }) ; 
         }
         if (!$isdirectory(def.folder)) { 
@@ -51,7 +51,7 @@ export class TSStaticWebsite {
         }
 
         this._mimeChecker = $value(def.mimeChecker, (s:Nullable<string>): Nullable<string> => {
-            return $length(s) ? TSStaticWebsite.__TSServerStandardsTypes[s!] : s ;
+            return $strlen(s) ? TSStaticWebsite.__TSServerStandardsTypes[s!] : s ;
         }) ;
     }
 

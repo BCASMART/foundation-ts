@@ -4,10 +4,11 @@ import { TSCountry } from "../src/tscountry";
 import { TSError } from "../src/tserrors";
 import { $phoneFromString, PhoneValidity, TSPhoneNumber } from "../src/tsphonenumber";
 import { TSTest, TSUnaryTest } from "../src/tstester";
+import { AllEdgeValues } from "./boundaries";
 import { $inbrowser, $insp, $logterm } from "../src/utils";
 
 
-export const phoneGroups = TSTest.group("TSPhoneNumber class ", async (group) => {
+const _phoneGroup = TSTest.group("TSPhoneNumber class ", async (group) => {
     group.unary("$phoneFromString() function with same number variations", async(t) => {
         const N = '0145247000' ;
         const D = '33' ;
@@ -170,6 +171,20 @@ export const phoneGroups = TSTest.group("TSPhoneNumber class ", async (group) =>
         t.expectF(TSPhoneNumber.fromString('+33 (1) 45 67 89 01')?.number).is('0145678901') ;
     }) ;
 
+    group.unary('TSPhoneNumber.exampleNumber() with official fictitious numbers', async (t) => {
+        // each example must be a valid number of the country, built from one of its dummies (X = any digit)
+        const errors:string[] = [] ;
+        for (const code of ['FR', 'US', 'CA', 'DE', 'GB']) {
+            const country = TSCountry.country(code)! ;
+            const patterns = country.phonePlan.dummies.map(d => new RegExp(`^${d.replace('+', '\\+').replace(/X/g, '\\d')}$`)) ;
+            for (let i = 0 ; i < 50 ; i++) {
+                const ex = TSPhoneNumber.exampleNumber(country) ;
+                if (!ex || ex.country !== country || !patterns.some(p => p.test(ex.compactNumber))) { errors.push(`${code}: ${ex?.compactNumber}`) ; }
+            }
+        }
+        t.expect0(errors).is([]) ;
+    }) ;
+
     group.unary('TSPhoneNumber.exampleNumber() without any dummy number', async (t) => {
         // Albania, Andorra or Austria phone plans have no dummy numbers
         t.expect0(TSPhoneNumber.exampleNumber(TSCountry.country('AL'))).null() ;
@@ -220,6 +235,67 @@ export const phoneGroups = TSTest.group("TSPhoneNumber class ", async (group) =>
     }) ; }
 }) ;
 
+// the country parameter may be a TSCountry or a country code (1.8.14).
+// a value which was not a TSCountry (from JavaScript) used to make these functions throw a TypeError
+const _phoneCountryGroup = TSTest.group("TSPhoneNumber — country parameter (1.8.14)", async (group) => {
+    const N = '0145247000' ;
+    group.unary("a country code is converted with TSCountry.country()", async(t) => {
+        const fr = TSCountry.country('FR')! ;
+        const ref = TSPhoneNumber.fromString(N, fr) ;
+        t.expect0(ref?.standardNumber).is('+33 145247000') ;
+        t.expect1(fr.numericCode).is(250) ;
+        const codes:any[] = ['FR', 'fr', 'FRA', ' fra ', 250, '250', fr] ;
+        t.expect2(codes.map(c => { const p = TSPhoneNumber.fromString(N, c) ; return $ok(p) && p.isEqual(ref) && p.country === fr ; })).is(codes.map(_ => true)) ;
+        t.expect3(TSPhoneNumber.validity('+33145247000', 'DE')).is(PhoneValidity.BadCountryNumber) ;
+        t.expect4(TSPhoneNumber.validity('+33145247000', TSCountry.country('DE'))).is(PhoneValidity.BadCountryNumber) ;
+        t.expect5(TSPhoneNumber.interpret(N, 'FRA')).is(ref) ;
+        t.expect6($phonenumber(N, 'fr')).is(ref) ;
+        t.expect7($isophone(N, 250)).is($isophone(N, fr)) ;
+        t.expect8([$isphonenumber(N, 'FR'), $isphonenumber(N, 'ZZ'), $isphonenumber(N, {} as any)]).is([true, false, false]) ;
+        const example = TSPhoneNumber.exampleNumber('FR') ;
+        t.expect9(example?.standardNumber.startsWith('+33 ')).true() ;
+        t.expectA(example?.country).is(fr) ;
+    }) ;
+
+    group.unary("null or undefined still mean the default country", async(t) => {
+        const def = TSPhoneNumber.fromString(N) ;
+        t.expect0(TSPhoneNumber.fromString(N, null)).is(def) ;
+        t.expect1(TSPhoneNumber.fromString(N, undefined)).is(def) ;
+        t.expect2([TSPhoneNumber.validity(N, null), TSPhoneNumber.validity(N, undefined)]).is([TSPhoneNumber.validity(N), TSPhoneNumber.validity(N)]) ;
+        t.expect3(TSPhoneNumber.interpret('+33145247000', null)).is(TSPhoneNumber.interpret('+33145247000')) ;
+        t.expect4(TSPhoneNumber.exampleNumber(null)?.country).is(TSPhoneNumber.exampleNumber()?.country) ;
+    }) ;
+
+    group.unary("an unknown code or another value gives null or PhoneValidity.CountryNotFound, never throws", async(t) => {
+        const values:any[] = ['ZZ', 'XYZ', '', 999, 25.5, -250, {}, Symbol('FR'), true, NaN, Object.create(null), ['FR'], () => 'FR'] ;
+        const errors:string[] = [] ;
+        values.forEach((v, i) => {
+            try {
+                if (TSPhoneNumber.fromString(N, v) !== null) { errors.push(`fromString ${i}`) ; }
+                if (TSPhoneNumber.fromString('+33145247000', v) !== null) { errors.push(`fromString+ ${i}`) ; }
+                if (TSPhoneNumber.interpret(N, v) !== PhoneValidity.CountryNotFound) { errors.push(`interpret ${i}`) ; }
+                if (TSPhoneNumber.validity(N, v) !== PhoneValidity.CountryNotFound) { errors.push(`validity ${i}`) ; }
+                if (TSPhoneNumber.exampleNumber(v) !== null) { errors.push(`exampleNumber ${i}`) ; }
+                if ($phonenumber(N, v) !== null || $isophone(N, v) !== null || $isphonenumber(N, v)) { errors.push(`commons ${i}`) ; }
+            }
+            catch (e) { errors.push(`throw ${i}: ${(e as Error)?.message}`) ; }
+        }) ;
+        t.expect0(errors).is([]) ;
+        const thrown:string[] = [] ;
+        AllEdgeValues.forEach((v, i) => {
+            if (v === null || v === undefined) { return ; } // the default country
+            try {
+                TSPhoneNumber.fromString(N, v) ; TSPhoneNumber.interpret('+33 1 45 24 70 00', v) ;
+                TSPhoneNumber.validity(N, v) ; TSPhoneNumber.exampleNumber(v) ;
+                $phonenumber(N, v) ; $isophone(N, v) ; $isphonenumber(N, v) ;
+            }
+            catch (e) { thrown.push(`${i}: ${(e as Error)?.message}`) ; }
+        }) ;
+        t.expect1(thrown).is([]) ;
+    }) ;
+}) ;
+
+export const phoneGroups = [_phoneGroup, _phoneCountryGroup] ;
 
 interface PhoneTestEntry {
     phone:string ;

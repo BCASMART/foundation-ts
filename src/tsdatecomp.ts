@@ -1,11 +1,13 @@
-import { $isnumber, $length, $ok, $unsigned, $isstring, $isunsigned, $isint, $tounsigned, $value, $count } from "./commons";
+import { $unsigned, $tounsigned } from "./commons";
+import { $count, $ftrim, $isint, $isnumber, $isobject, $isstring, $isunsigned, $ok, $strlen, $value } from "./core";
 import { $default, $locales, $unitDefinition, LocaleInfo, Locales, UnitDefinition } from "./tsdefaults";
 import { 
-    $dayisvalid, 
-    $timeisvalid, 
-    $hourFromTimestamp, 
-    $minuteFromTimestamp, 
-    $secondFromTimestamp, 
+    TSMinYear, TSMaxYear,
+    __dayisvalid, __timeisvalid, __components, __timestamp, __insetTimestamp,
+    __hourFromTimestamp, __minuteFromTimestamp, __secondFromTimestamp, 
+    __pad2, __pad3, __pad4, __pad6,
+} from "./datecore";
+import { 
     TSDate, 
     TSDay, 
     $timestamp, 
@@ -13,15 +15,10 @@ import {
     TSMinute, 
     $weekOfYear, 
     $dayOfYear, 
-    TSDaysFrom00000229To20010101, 
     $dayOfWeekFromTimestamp,
-    TSMaxTimeStamp,
-    TSMinTimeStamp
 } from "./tsdate";
 import { int, Nullable, StringDictionary, uint, UINT_MIN } from "./types";
 import { TSCountry } from "./tscountry";
-import { $div, $fpad, $fpad2, $fpad3, $fpad4 } from "./number";
-import { $ftrim } from "./strings";
 import { $logterm } from "./utils";
 import { TSError } from "./tserrors";
 import "./date"
@@ -37,6 +34,13 @@ export interface TSDateComp extends TSTimeComp {
 	month:uint;
 	day:uint;
 	dayOfWeek?:uint;
+} ;
+
+// the components taken as argument: a missing (null or undefined) hour, minute or second is 0.
+export type TSDateCompLike = Omit<TSDateComp, 'hour'|'minute'|'second'> & {
+	hour?: number | null ;
+	minute?: number | null ;
+	second?: number | null ;
 } ;
 
 export interface TSDurationComp {
@@ -80,13 +84,20 @@ export type TSDatePredefinedFormat = TSDateTimeFormat | 'time' | 'short-time' ;
 export function $timecomponents(source: Nullable<number|Date|TSDate>) : TSTimeComp {
 	if (!$ok(source)) { source = new Date() ;}
 	else if (source instanceof TSDate) { source = source.timestamp ; }
+	else if (source instanceof Date && Number.isNaN(source.getTime())) {
+		TSError.throw('$timecomponents(): invalid Date argument', { source:source }) ;
+	}
 
 	if ($isnumber(source)) {
+		source = __insetTimestamp(source) ;
 		return {
-			hour:$hourFromTimestamp(source),
-			minute:$minuteFromTimestamp(source),
-			second:$secondFromTimestamp(source),
+			hour:__hourFromTimestamp(source) as uint,
+			minute:__minuteFromTimestamp(source) as uint,
+			second:__secondFromTimestamp(source) as uint,
 		} ;
+	}
+	if (!(source instanceof Date)) {
+		TSError.throw('$timecomponents(): source is not a valid number, nor a Date nor a TSDate', { source:source }) ;
 	}
 	return {
 		hour:<uint>source.getHours(), 
@@ -106,35 +117,15 @@ export function $components(source: Nullable<number|Date|TSDate>) : TSDateComp {
 
 	if (!$ok(source)) { source = new Date() ;}
 	else if (source instanceof TSDate) { source = (<TSDate>source).timestamp ; }
-
-	if (source === Number.NEGATIVE_INFINITY) { source = TSMinTimeStamp ; }
-	else if (source === Number.POSITIVE_INFINITY) { source = TSMaxTimeStamp ; }
-
-	if ($isnumber(source)) {
-		const timestamp = Math.max(Math.min(source, TSMaxTimeStamp), TSMinTimeStamp)  ;
-		let Z =                  Math.floor(timestamp/TSDay) + TSDaysFrom00000229To20010101 ;
-		let gg =                 Z - 0.25 ;
-		let CENTURY =            Math.floor(gg/36524.25) ;
-		let CENTURY_MQUART =     CENTURY - Math.floor(CENTURY/4) ;
-		let ALLDAYS =            gg + CENTURY_MQUART ;
-		let Y =                  Math.floor(ALLDAYS / 365.25) ;
-		let Y365 =               Math.floor(Y * 365.25) ;
-		let DAYS_IN_Y =          CENTURY_MQUART + Z - Y365 ;
-		let MONTH_IN_Y =         Math.floor((5 * DAYS_IN_Y + 456)/153) ;
-
-		return {
-			day:<uint>Math.floor(DAYS_IN_Y - Math.floor((153*MONTH_IN_Y - 457) / 5)),
-			hour:$hourFromTimestamp(timestamp),
-			minute:$minuteFromTimestamp(timestamp),
-			second:$secondFromTimestamp(timestamp),
-			dayOfWeek:<uint>((Z + 2) % 7),
-			month: <uint>(MONTH_IN_Y > 12 ? MONTH_IN_Y - 12 : MONTH_IN_Y),
-			year: <uint>(MONTH_IN_Y > 12 ? Y + 1 : Y)
-		} ;
+	else if (source instanceof Date && Number.isNaN(source.getTime())) {
+		TSError.throw('$components(): invalid Date argument', { source:source }) ;
+	}
+	if (source === Number.NEGATIVE_INFINITY || source === Number.POSITIVE_INFINITY || $isnumber(source)) {
+        return __components(source as number) as TSDateComp ;
 	}
 
     if (!(source instanceof Date)) {
-        TSError.throw(`$components() source is not a valid number, nor a Date nor a TSDate`, { source:source }) ;
+        TSError.throw(`$components(): source is not a valid number, nor a Date nor a TSDate`, { source:source }) ;
     }
 	
 	return {
@@ -148,14 +139,27 @@ export function $components(source: Nullable<number|Date|TSDate>) : TSDateComp {
 	} ;
 }
 
-export function $componentsarevalid(comp:Nullable<TSDateComp>) : boolean {
-	if (!$ok(comp)) { return false } ;
-	const c = comp as TSDateComp ;
-	return $dayisvalid(c.year, c.month, c.day) && $timeisvalid(c.hour, c.minute, c.second) ;
+// the components of a TSDate: a valid day of a year from TSMinYear to TSMaxYear and a valid time. Since
+// TSDate.pastDate and TSDate.futureDate are the first and the last seconds of these years, they are
+// exactly the components of the timestamps from TSMinTimeStamp to TSMaxTimeStamp. Out of these years, no date
+// can be defined by components: the parsers return null, TSDate.from...() null and the TSDate constructor throws.
+// A missing (null or undefined) hour, minute or second is 0
+export function $componentsarevalid(comp:Nullable<TSDateCompLike>) : boolean {
+	return __validComponents(comp) !== null ;
 }
 
-export function $componentshavetime(c:TSDateComp) : boolean {
-	return c.hour > 0 || c.minute > 0 || c. second > 0
+/** @internal — the unique validation of components (used by $componentsarevalid(), the $components2...() functions
+ *  and TSDate.fromComponents()): the complete components of c (a missing hour, minute or second is 0, c itself if
+ *  it is complete), or null if c is not a valid day of a year from TSMinYear to TSMaxYear with a valid time */
+export function __validComponents(c:Nullable<TSDateCompLike>) : TSDateComp | null {
+	if (!$ok(c)) { return null ; }
+	const hour = $value(c.hour, 0), minute = $value(c.minute, 0), second = $value(c.second, 0) ;
+	if (!(c.year >= TSMinYear && c.year <= TSMaxYear) || !__dayisvalid(c.year, c.month, c.day) || !__timeisvalid(hour, minute, second)) { return null ; }
+	return hour === c.hour && minute === c.minute && second === c.second ? c as TSDateComp : { ...c, hour:hour as uint, minute:minute as uint, second:second as uint } ;
+}
+
+export function $componentshavetime(c:TSDateCompLike) : boolean {
+	return $value(c.hour, 0) > 0 || $value(c.minute, 0) > 0 || $value(c.second, 0) > 0 ;
 }
 
 // These regular expressions are applied on trimmed strings (String.trim() removes the
@@ -165,14 +169,14 @@ export function $componentshavetime(c:TSDateComp) : boolean {
 const TIME_PARSE_REGEX = /^(?<hours>\d{1,6})(?:\s*[:.]\s*(?<minutes>\d{1,2}))?(?:\s*[:.]\s*(?<seconds>\d{1,2}))?$/ ;
 
 export function $parsetime(s:Nullable<string>) : TSTimeComp|null {
-	if (!$length(s)) { return null ; }
+	if (!$isstring(s) || !s.length) { return null ; } // a non string used to throw
 	// hours may be a packed number
 	const g = TIME_PARSE_REGEX.exec(s!.trim())?.groups ;
 	if (!$ok(g)) { return null ; }
 	const c:TSTimeComp = { hour:UINT_MIN, minute:UINT_MIN, second:UINT_MIN } ;
 
 	if (!_fillTime(c, g!.hours, g!.minutes, g!.seconds)) { return null ; }
-	return $timeisvalid(c.hour, c.minute, c.second) ? c : null ;
+	return __timeisvalid(c.hour, c.minute, c.second) ? c : null ;
 }
 
 /**
@@ -219,7 +223,7 @@ export function $parsedate(s:Nullable<string>, form:TSDateForm=TSDateForm.Standa
  * 
  * In order to create a TSDate from a string you don't need this function. You simply use :
  * 
- *  date = new TSDate(anISODateString) ; // this throw an error if the parsed string is wrong
+ *  date = new TSDate(anISODateString) ; // this throws an error if the parsed string is wrong
  * 
  * But, as we know,  a lot of programmers use GMT dates as local dates and you also may get
  * string dates comming from an API and expressed in GMT. For that reason, we acccept that the
@@ -277,41 +281,96 @@ function _dateTimeGroups(date:string, time:string, dateRegex:RegExp, timeRegex:R
 	return $ok(t) ? { ...d, ...t } : null ;
 }
 
-export function $components2timestamp(c:TSDateComp) : number {
-	return $timestamp(c.year, c.month, c.day, c.hour, c.minute, c.second) ;
-}
-
-export function $components2date(c:TSDateComp, milliseconds:number = 0, utcDate:boolean = false) : Date {
-	return utcDate ? // NOSONAR: I want to have only one method here
-            new Date(Date.UTC(c.year, c.month - 1, c.day, c.hour, c.minute, c.second, milliseconds)) : 
-            new Date(c.year, c.month - 1, c.day, c.hour, c.minute, c.second, milliseconds);
-}
-
-export function $timezoneOffsetWithComponents(tzString:string, c:TSDateComp) {
-    try { 
-        const tc = $components(new Date((new Date(Date.UTC(c.year, c.month - 1, c.day, c.hour, c.minute, c.second, 0))).toLocaleString("en-US", {timeZone: tzString}))) ;
-        return ($timestamp(tc.year, tc.month, tc.day, tc.hour, tc.minute, tc.second) - $timestamp(c.year, c.month, c.day, c.hour, c.minute, c.second)) / TSMinute ;
+// components with a year out of [TSMinYear, TSMaxYear] are invalid (they used to give a timestamp out of the TSDate bounds)
+export function $components2timestamp(comp:TSDateCompLike) : number {
+    if (!$ok(comp)) {
+        TSError.throw("$components2timestamp(): unspecified TSDateComp argument") ;
     }
-    catch { return 0 ; }
+    const c = __validComponents(comp) ;
+    if (!$ok(c)) {
+        TSError.throw("$components2timestamp(): wrong TSDateComp argument", { argument: comp}) ;
+    }
+	return __timestamp(c.year, c.month, c.day, c.hour, c.minute, c.second) ; // validated above
 }
 
-export function $components2string(c:TSDateComp, form:TSDateForm=TSDateForm.Standard) : string {
+export function $components2date(comp:TSDateCompLike, milliseconds:number = 0, utcDate:boolean = false) : Date {
+    const c = __validComponents(comp) ;
+    if (!$ok(c)) {
+        TSError.throw("$components2date(): wrong TSDateComp argument", { argument: comp}) ;
+    }
+    if ($ok(milliseconds) && !$isunsigned(milliseconds, 999)) { 
+        TSError.throw('$components2date(): milliseconds should be in 0...999 range', { milliseconds:milliseconds }) ;
+    }
+	// setFullYear() and setUTCFullYear(): the Date constructor and Date.UTC() take the years 0 to 99 as 1900 to 1999
+	const d = new Date(0) ;
+	if (utcDate) {
+		d.setUTCFullYear(c.year, c.month - 1, c.day) ;
+		d.setUTCHours(c.hour, c.minute, c.second, milliseconds) ;
+	}
+	else {
+		d.setFullYear(c.year, c.month - 1, c.day) ;
+		d.setHours(c.hour, c.minute, c.second, milliseconds) ;
+	}
+	return d ;
+}
+
+/**
+ * The offset in minutes of the time zone `tzString` (an IANA name like 'Europe/Paris') at the UTC
+ * date `c`, or null if this time zone cannot be honoured: an unknown name, or an engine without
+ * Intl time zones (eg. QuickJS), where it used to return a wrong 0. 'UTC' and 'GMT' always give 0.
+ * The local date is read with setUTCFullYear() and formatToParts(), so that the years 0 to 99 are not
+ * taken as 1900 to 1999 (by Date.UTC() or in a parsed 2 digit year).
+ */
+export function $timezoneOffsetWithComponents(tzString:string, c:Nullable<TSDateCompLike>):number|null {
+    if (!$ok(c)) { return null ; }
+    if (tzString === 'UTC' || tzString === 'GMT' || tzString === 'Etc/UTC' || tzString === 'Etc/GMT') { return 0 ; }
+    if (typeof Intl !== 'object' || typeof Intl.DateTimeFormat !== 'function') { return null ; } // eg. QuickJS
+    const [hour, minute, second] = [$value(c.hour, 0), $value(c.minute, 0), $value(c.second, 0)] ;
+    try {
+        const d = new Date(0) ;
+        d.setUTCFullYear(c.year, c.month - 1, c.day) ;
+        d.setUTCHours(hour, minute, second, 0) ;
+        const p:{[key:string]:string} = {} ;
+        for (const part of new Intl.DateTimeFormat('en-US', { timeZone:tzString, hourCycle:'h23', year:'numeric', month:'numeric', day:'numeric', hour:'numeric', minute:'numeric', second:'numeric' }).formatToParts(d)) { p[part.type] = part.value ; }
+        const local = $timestamp(Number.parseInt(p.year, 10), Number.parseInt(p.month, 10), Number.parseInt(p.day, 10), Number.parseInt(p.hour, 10) % 24, Number.parseInt(p.minute, 10), Number.parseInt(p.second, 10)) ;
+        const offset = (local - $timestamp(c.year, c.month, c.day, hour, minute, second)) / TSMinute ;
+        return Math.abs(offset) < 1440 ? offset : null ; // the year 1 at a negative offset gives 31/12 of the year 1 BC, read as the year 1
+    }
+    catch { return null ; } // unknown time zone
+}
+
+export function $components2string(comp:TSDateCompLike, form?:Nullable<TSDateForm>) : string {
+    const c = __validComponents(comp) ;
+    if (!$ok(c)) {
+        TSError.throw("$components2string(): wrong TSDateComp argument", { argument: comp}) ;
+    }
+    return __components2string(c, form) ;
+}
+
+/** @internal — the ISO 8601 form to use for a form argument: any value which is not an ISO 8601 form (null, undefined,
+ * Standard, English, Computer or an unknown value) is TSDateForm.ISO8601 */
+export function __isoform(form:any) : TSIsoDateForm {
+    return form === TSDateForm.ISO8601C || form === TSDateForm.ISO8601L ? form : TSDateForm.ISO8601 ;
+}
+
+/** @internal — $components2string() of already validated (and complete) components, without any check */
+export function __components2string(c:TSDateComp, form?:Nullable<TSDateForm>) : string {
 	switch(form) {
 		case TSDateForm.ISO8601: 
-			return `${$fpad4(c.year)}-${$fpad2(c.month)}-${$fpad2(c.day)}T${$fpad2(c.hour)}:${$fpad2(c.minute)}:${$fpad2(c.second)}` ;
+			return `${__pad4(c.year)}-${__pad2(c.month)}-${__pad2(c.day)}T${__pad2(c.hour)}:${__pad2(c.minute)}:${__pad2(c.second)}` ;
         case TSDateForm.ISO8601C:
-			return `${$fpad4(c.year)}${$fpad2(c.month)}${$fpad2(c.day)}T${$fpad2(c.hour)}${$fpad2(c.minute)}${$fpad2(c.second)}` ;
+			return `${__pad4(c.year)}${__pad2(c.month)}${__pad2(c.day)}T${__pad2(c.hour)}${__pad2(c.minute)}${__pad2(c.second)}` ;
         case TSDateForm.ISO8601L:
-			return `${$fpad(c.year,6)}-${$fpad2(c.month)}-${$fpad2(c.day)}T${$fpad2(c.hour)}:${$fpad2(c.minute)}:${$fpad2(c.second)}` ;
-		case TSDateForm.Standard:
-			return $componentshavetime(c) ? `${$fpad2(c.day)}/${$fpad2(c.month)}/${$fpad4(c.year)}-${$fpad2(c.hour)}:${$fpad2(c.minute)}:${$fpad2(c.second)}`
-						                  : `${$fpad2(c.day)}/${$fpad2(c.month)}/${$fpad4(c.year)}` ;
+			return `${__pad6(c.year)}-${__pad2(c.month)}-${__pad2(c.day)}T${__pad2(c.hour)}:${__pad2(c.minute)}:${__pad2(c.second)}` ;
 		case TSDateForm.English:
-			return $componentshavetime(c) ? `${$fpad2(c.month)}/${$fpad2(c.day)}/${$fpad4(c.year)}-${$fpad2(c.hour)}:${$fpad2(c.minute)}:${$fpad2(c.second)}`
-						                  : `${$fpad2(c.month)}/${$fpad2(c.day)}/${$fpad4(c.year)}` ;
+			return $componentshavetime(c) ? `${__pad2(c.month)}/${__pad2(c.day)}/${__pad4(c.year)}-${__pad2(c.hour)}:${__pad2(c.minute)}:${__pad2(c.second)}`
+						                  : `${__pad2(c.month)}/${__pad2(c.day)}/${__pad4(c.year)}` ;
 		case TSDateForm.Computer:
-			return $componentshavetime(c) ? `${$fpad4(c.year)}/${$fpad2(c.month)}/${$fpad2(c.day)}-${$fpad2(c.hour)}:${$fpad2(c.minute)}:${$fpad2(c.second)}`
-						                  : `${$fpad4(c.year)}/${$fpad2(c.month)}/${$fpad2(c.day)}` ;
+			return $componentshavetime(c) ? `${__pad4(c.year)}/${__pad2(c.month)}/${__pad2(c.day)}-${__pad2(c.hour)}:${__pad2(c.minute)}:${__pad2(c.second)}`
+						                  : `${__pad4(c.year)}/${__pad2(c.month)}/${__pad2(c.day)}` ;
+		default:
+			return $componentshavetime(c) ? `${__pad2(c.day)}/${__pad2(c.month)}/${__pad4(c.year)}-${__pad2(c.hour)}:${__pad2(c.minute)}:${__pad2(c.second)}`
+						                  : `${__pad2(c.day)}/${__pad2(c.month)}/${__pad4(c.year)}` ;
 	}
 }
 
@@ -324,46 +383,67 @@ export interface TSStringWithOffsetOptions {
 /** @deprecated use TSStringWithOffsetOptions */
 export type $c2StrWOffsetOpts = TSStringWithOffsetOptions ;
 
-export function $components2StringWithOffset(c:TSDateComp, opts:TSStringWithOffsetOptions = {}) {
+export function $components2StringWithOffset(comp:TSDateCompLike, opts?: Nullable<TSStringWithOffsetOptions>) {
+    const c = __validComponents(comp) ;
+    if (!$ok(c)) {
+        TSError.throw("$components2StringWithOffset(): wrong TSDateComp argument", { argument: comp}) ;
+    }
+    // the caller's options are never modified ; a non object (from JavaScript) means no options
+    const o:TSStringWithOffsetOptions = $isobject(opts) ? opts : {} ;
+    const form = __isoform(o.form) ; // a null or non ISO 8601 form is ISO8601
+    const m = ($ok(o.minutesOffset) ? o.minutesOffset : 0) as int ;
+    _checkStringWithOffsetOptions(m, o.milliseconds) ;
 
-    if (!$ok(opts.form)) { opts.form = TSDateForm.ISO8601 ; }
-    if (!$ok(opts.minutesOffset)) { opts.minutesOffset = 0 as int ; }
-    _checkStringWithOffsetOptions(opts) ;
-
-    const m = opts.minutesOffset! as int ;
     const a = Math.abs(m) ;
-    let s = $components2string(c, opts.form!) ;
+    let s = __components2string(c, form) ; // c is validated above
     
-    if ($ok(opts.milliseconds)) {
-        s += '.'+$fpad3(opts.milliseconds) ;
+    if ($ok(o.milliseconds)) {
+        s += '.'+__pad3(o.milliseconds) ;
     }
 
     // in short form, we use Z, +HH and +HHMM offsets
-    if (opts.form === TSDateForm.ISO8601C) { return s + _compactOffset(m) ; }
-    if (!a && opts.forceZ) { return s+'Z' ; }
+    if (form === TSDateForm.ISO8601C) { return s + _compactOffset(m) ; }
+    if (!a && o.forceZ) { return s+'Z' ; }
 
     // other forms commes with +HH:MM offsets, even for hour's round offsets
-    return `${s}${m<0?'-':'+'}${$fpad2($div(a, 60) as int)}:${$fpad2((a % 60) as int)}` ;
+    return `${s}${m<0?'-':'+'}${__pad2(Math.trunc(a / 60))}:${__pad2(a % 60)}` ;
 }
 
-function _checkStringWithOffsetOptions(opts:TSStringWithOffsetOptions) {
-    if (!$isint(opts.minutesOffset)) { 
-        TSError.throw('$components2StringWithOffset() : output time zone offset must be an integer', { timeZoneOffset:opts.minutesOffset}) ;
+// the ISO-8601 practical offsets range (±18 hours, like java.time.ZoneOffset)
+const TSMaxMinutesOffset = 1080 ;
+
+function _checkStringWithOffsetOptions(minutesOffset:number, milliseconds:Nullable<number>) {
+    if (!$isint(minutesOffset)) { 
+        TSError.throw('$components2StringWithOffset(): output time zone offset must be an integer', { timeZoneOffset:minutesOffset}) ;
     }
-    if (Math.abs(opts.minutesOffset!) % 15 !== 0) { 
-        TSError.throw('$components2StringWithOffset() : output time zone offset must be multiple of 15', { timeZoneOffset:opts.minutesOffset}) ;
+    if (Math.abs(minutesOffset) > TSMaxMinutesOffset) { 
+        TSError.throw('$components2StringWithOffset(): output time zone offset must be in the -1080...1080 minutes range (±18 hours)', { timeZoneOffset:minutesOffset}) ;
     }
-    if ($ok(opts.milliseconds) && !$isunsigned(opts.milliseconds, 999)) { 
-        TSError.throw('$components2StringWithOffset() : milliseconds offset should be in 0...999 range', {millisecondsOffset:opts.milliseconds}) ;
+    if (Math.abs(minutesOffset) % 15 !== 0) { 
+        TSError.throw('$components2StringWithOffset(): output time zone offset must be multiple of 15', { timeZoneOffset:minutesOffset}) ;
+    }
+    if ($ok(milliseconds) && !$isunsigned(milliseconds, 999)) { 
+        TSError.throw('$components2StringWithOffset(): milliseconds offset should be in 0...999 range', {millisecondsOffset:milliseconds}) ;
     }    
 }
 
 // Z, +HH or +HHMM offsets
+// the time zone offset of $datetimeDescription(), in SECONDS: an integer in the ISO-8601 practical offsets
+// range (±18 hours) like the minutesOffset of $components2StringWithOffset(), but not necessarily a multiple
+// of 15 minutes (the local mean times, eg. Paris before 1911, were not)
+function _descriptionOffset(offset:Nullable<number>):number {
+    if (!$ok(offset)) { return 0 ; }
+    if (!$isint(offset) || Math.abs(offset) > TSMaxMinutesOffset * TSMinute) {
+        TSError.throw('$datetimeDescription(): time zone offset must be an integer number of seconds in the -64800...64800 range (±18 hours)', { timezoneOffset:offset }) ;
+    }
+    return offset ;
+}
+
 function _compactOffset(m:int):string {
     const a = Math.abs(m) ;
     if (!a) { return 'Z' ;}
-    const hoursOffset = `${m < 0 ? '-' : '+'}${$fpad2($div(a, 60) as int)}` ;
-    return a % 60 === 0 ? hoursOffset : hoursOffset + $fpad2((a % 60) as int) ;
+    const hoursOffset = `${m < 0 ? '-' : '+'}${__pad2(Math.trunc(a / 60))}` ;
+    return a % 60 === 0 ? hoursOffset : hoursOffset + __pad2(a % 60) ;
 }
 
 /**
@@ -414,10 +494,18 @@ function _compactOffset(m:int):string {
  *          (meaning enabled if hour > 0 || minute > 0 || second > 0)
  *      %]  exit previous format zone without time
  */
-export function $components2stringformat(comp:TSDateComp, format:Nullable<string>='', locale?:Nullable<LocaleInfo>) : string | null {
-    if (!$componentsarevalid(comp)) { return null ; }
+export function $components2stringformat(components:TSDateCompLike, format:Nullable<string>='', locale?:Nullable<LocaleInfo>) : string | null {
+    const comp = __validComponents(components) ;
+    if (!$ok(comp)) {
+        TSError.throw("$components2stringformat(): wrong TSDateComp argument", { argument: components}) ;
+    }
+    return _components2stringformat(comp, format, locale) ;
+}
+
+// $components2stringformat() of already validated components, also used by the sub-formats (%p, %t, %x, %X)
+function _components2stringformat(comp:TSDateComp, format:Nullable<string>, locale?:Nullable<LocaleInfo>) : string | null {
     const trs = !$ok(locale) || $isstring(locale) || (locale instanceof TSCountry) ? $locales(locale as any) : locale as Locales ;
-    const ctx:DateDirectiveContext = { comp:comp, ts:$components2timestamp(comp), trs:trs, locale:locale } ;
+    const ctx:DateDirectiveContext = { comp:comp, ts:__timestamp(comp.year, comp.month, comp.day, comp.hour, comp.minute, comp.second), trs:trs, locale:locale } ;
     const fmt = _dateFormat(format, trs) ;
     const fmtlen = fmt.length ;
     const st:DateFormatState = { ret:'', skipIncludedIfNoTime:false } ;
@@ -443,7 +531,7 @@ interface DateFormatState {
 }
 
 function _dateFormat(format:Nullable<string>, trs:Locales):string {
-    if (!$length(format)) { return trs.dateTimeFormat ; }
+    if (!$strlen(format)) { return trs.dateTimeFormat ; }
     switch (format as TSDatePredefinedFormat) {
         case 'date':                    return trs.dateFormat ;
         case 'short-date':              return trs.shortDateFormat ;
@@ -477,7 +565,11 @@ function _appendDateDirective(st:DateFormatState, c:string, ctx:DateDirectiveCon
     return true ;
 }
 
-function _hour12(h:number):number { return h > 12 ? h - 12 : h ; }
+// 12 hour clock: 0 is 12 (AM), 12 is 12 (PM), 13...23 are 1...11 (PM)
+function _hour12(h:number):number { 
+    if (h === 0) { return 12 ; }
+    return  h > 12 ? h - 12 : h ; 
+}
 
 // the date format directives (see $components2stringformat() documentation).
 // A handler returns null only if a sub-format cannot be formatted
@@ -487,62 +579,73 @@ const _dateDirectiveHandlers:{[key:string]:(x:DateDirectiveContext) => string|nu
     'A': (x) => `${x.trs.days[$dayOfWeekFromTimestamp(x.ts)]}`,
     'b': (x) => `${x.trs.shortMonths[x.comp.month-1]}`,
     'B': (x) => `${x.trs.months[x.comp.month-1]}`,
-    'd': (x) => $fpad2(x.comp.day),
+    'd': (x) => __pad2(x.comp.day),
     'e': (x) => `${x.comp.day}`,
     'E': (x) => `${x.comp.day < $count(x.trs.ordinals) ? x.trs.ordinals![x.comp.day] : x.comp.day}`,
     'f': (x) => `${$dayOfWeekFromTimestamp(x.ts)}`,
     'F': (x) => `${$dayOfWeekFromTimestamp(x.ts, x.trs.startingWeekDay)}`,
-    'H': (x) => $fpad2(x.comp.hour),
-    'J': (x) => $fpad2(_hour12(x.comp.hour) as uint),
-    'I': (x) => `${x.comp.hour}`,
+    'H': (x) => __pad2(x.comp.hour),
+    'I': (x) => __pad2(_hour12(x.comp.hour)),
+    'J': (x) => `${x.comp.hour}`,
     'K': (x) => `${_hour12(x.comp.hour)}`,
-    'm': (x) => $fpad2(x.comp.month),
-    'M': (x) => $fpad2(x.comp.minute),
+    'm': (x) => __pad2(x.comp.month),
+    'M': (x) => __pad2(x.comp.minute),
     'N': (x) => `${x.comp.minute}`,
     'n': (x) => `${x.comp.month}`,
-    'p': (x) => $components2stringformat(x.comp, x.trs.partialTimeFormat, x.locale),
-    'P': (x) => `${x.trs.ampm[x.comp.hour <= 12 ? 0 : 1]}`,
-    'q': (x) => $fpad3($dayOfYear(x.ts)),
+    'p': (x) => _components2stringformat(x.comp, x.trs.partialTimeFormat, x.locale),
+    'P': (x) => `${x.trs.ampm[x.comp.hour < 12 ? 0 : 1]}`,
+    'q': (x) => __pad3($dayOfYear(x.ts)),
     'r': (x) => `${$dayOfYear(x.ts)}`,
-    'S': (x) => $fpad2(x.comp.second),
+    'S': (x) => __pad2(x.comp.second),
     'T': (x) => `${x.comp.second}`,
-    't': (x) => $components2stringformat(x.comp, x.trs.timeFormat, x.locale),
-    'v': (x) => $fpad2($weekOfYear(x.ts, x.trs.startingWeekDay)),
+    't': (x) => _components2stringformat(x.comp, x.trs.timeFormat, x.locale),
+    'v': (x) => __pad2($weekOfYear(x.ts, x.trs.startingWeekDay)),
     'w': (x) => `${$weekOfYear(x.ts, x.trs.startingWeekDay)}`,
-    'x': (x) => $components2stringformat(x.comp, x.trs.shortDateFormat, x.locale),
-    'X': (x) => $components2stringformat(x.comp, x.trs.dateFormat, x.locale),
-    'y': (x) => $fpad2((x.comp.year % 100) as uint),
-    'Y': (x) => $fpad4(x.comp.year),
+    'x': (x) => _components2stringformat(x.comp, x.trs.shortDateFormat, x.locale),
+    'X': (x) => _components2stringformat(x.comp, x.trs.dateFormat, x.locale),
+    'y': (x) => __pad2(x.comp.year % 100),
+    'Y': (x) => __pad4(x.comp.year),
     'z': (x) => `${x.comp.year}`,
     ']': ()  => '', // closing a zone we're not skipping
 } ;
 
 export function $datetimeDescription(
-    date:TSDateComp|Date|TSDate|number, 
+    date:TSDateCompLike|Date|TSDate|number, 
     predefinedFormat:TSDateTimeFormat, 
     locale:Nullable<LocaleInfo>=undefined,
     timezoneOffset?:Nullable<number>):string|null
 {
     let ts:number ;
     if (date instanceof Date || date instanceof TSDate) { ts = date.timestamp ; }
-    else { ts = typeof date === 'number' ? date : $components2timestamp(date as TSDateComp) ; }
-    ts += $value(timezoneOffset, 0) ;
+    else if (typeof date === 'number') { ts = date ; }
+    else {
+        // anything else must be valid components (eg. a string used to throw a misleading $timestamp() error)
+        const c = __validComponents(typeof date === 'object' ? date : null) ;
+        if (!$ok(c)) {
+            TSError.throw("$datetimeDescription(): invalid date argument", { argument: date }) ;
+        }
+        ts = __timestamp(c.year, c.month, c.day, c.hour, c.minute, c.second) ;
+    }
+    if (Number.isNaN(ts)) {
+        TSError.throw("$datetimeDescription(): invalid calculated timestamp", { timestamp: ts }) ;
+    }
+    ts += _descriptionOffset(timezoneOffset) ;
     
     return $components2stringformat($components(ts), predefinedFormat, locale) ;
 }
 
 export function $durationcomponents(duration: Nullable<number>) : TSDurationComp {
-    if ($ok(duration) && duration < 0) { 
-        TSError.throw('$durationcomponents() : duration must be positive or 0', { duration:duration}) ;
+    if ($ok(duration) && (typeof duration !== 'number' || duration < 0 || duration === Infinity || Number.isNaN(duration))) { 
+        TSError.throw('$durationcomponents(): duration must be a valid positive finite number or 0', { duration:duration}) ;
     }
     let time:number = $tounsigned(duration) ; // we trash subseconds duration digits
     let d:number, h:number, m:number ;
 
-    d = $div(time,TSDay) ;
+    d = Math.trunc(time/TSDay) ;
     time -= d*TSDay ;
-    h = $div(time, TSHour) ;
+    h = Math.trunc(time/ TSHour) ;
     time -= h*TSHour ;
-    m = $div(time, TSMinute) ;
+    m = Math.trunc(time/ TSMinute) ;
 
     return { 
         days:d as uint, 
@@ -584,7 +687,7 @@ export function $durationDescription(comps:TSDurationComp|number, opts?:Nullable
     // we reexport in number before constructing the string in order
     // to normalize the number of days, hours, minutes and seconds
     let duration = typeof comps === 'number' ? comps : $duration(comps) ;
-    let c = $isunsigned(duration) ? $durationcomponents(duration) : null ;
+    let c = $isnumber(duration) && duration >= 0 ? $durationcomponents(duration) : null ; // subseconds digits are trashed
     if (!$ok(c)) { return '' ; }
 
     _roundDurationComponents(c!, duration, opts?.depth) ;
@@ -710,17 +813,17 @@ function _roundUpDurationMinutes(c:TSDurationComp) {
 // tables below.
 const _durationDirectiveHandlers:{[key:string]:(comp:TSDurationComp) => string} = {
     'd': (c) => `${c.days}`,
-    'D': (c) => $fpad2(c.days),
-    'E': (c) => $fpad3(c.days),
+    'D': (c) => __pad2(c.days),
+    'E': (c) => __pad3(c.days),
     'h': (c) => `${c.hours}`,
-    'H': (c) => $fpad2(c.hours),
+    'H': (c) => __pad2(c.hours),
     'i': (c) => `${c.days*24 + c.hours}`,
-    'I': (c) => $fpad2((c.days*24 + c.hours) as uint),
-    'J': (c) => $fpad3((c.days*24 + c.hours) as uint),
+    'I': (c) => __pad2(c.days*24 + c.hours),
+    'J': (c) => __pad3(c.days*24 + c.hours),
     'm': (c) => `${c.minutes}`,
-    'M': (c) => $fpad2(c.minutes),
+    'M': (c) => __pad2(c.minutes),
     's': (c) => `${c.seconds}`,
-    'S': (c) => $fpad2(c.seconds),
+    'S': (c) => __pad2(c.seconds),
 } ;
 
 function _durationFormatDefault(c:string):string { return c === '%' ? '%' : `%${c}` ; }
@@ -777,7 +880,7 @@ interface DurationFormatAutomat {
 export function $durationNumber2StringFormat(duration: Nullable<number>, format?:Nullable<string>) : string {
     const comp = $durationcomponents(duration) ;
 
-    if (!$length(format)) { format = "%(%d-%)%H:%M%{:%S%}" ; }
+    if (!$strlen(format)) { format = "%(%d-%)%H:%M%{:%S%}" ; }
     const fmt = format! ;
     const fmtlen = fmt.length ;
     const subhour = comp.minutes > 0 || comp.seconds > 0 ;
@@ -899,7 +1002,7 @@ function _yearFrom(ys:string) {
  */
 function _adjustYear(y:number):uint {
 	const currentYear = new Date().getFullYear() ;
-	const century = $div(currentYear, 100) ;
+	const century = Math.trunc(currentYear / 100) ;
 	return <uint>(y > currentYear % 100 + 20 ? y + (century-1)*100 : y + century * 100) ;
 }
 
@@ -922,15 +1025,15 @@ function _completeWithToday(c:TSDateComp) {
 // group is absent the hours group is read as a single packed number:
 // H | HH | HMM | HHMM | HMMSS | HHMMSS. A no-op when the hours group is absent.
 function _fillTime(c:TSTimeComp, hoursGroup:Nullable<string>, minutesGroup:Nullable<string>, secondsGroup:Nullable<string>):boolean {
-	if (!$length(hoursGroup)) { return true ; }
-	if (!$length(minutesGroup)) {
+	if (!$strlen(hoursGroup)) { return true ; }
+	if (!$strlen(minutesGroup)) {
 		const v = $unsigned(hoursGroup) ;
 		switch (hoursGroup!.length) {
 			case 1: case 2: c.hour = <uint>v ; break ;
-			case 3: case 4: c.hour = <uint>$div(v, 100) ; c.minute = <uint>(v % 100) ; break ;
+			case 3: case 4: c.hour = <uint>Math.trunc(v / 100) ; c.minute = <uint>(v % 100) ; break ;
 			case 5: case 6:
-				c.hour = <uint>$div(v, 10000) ;
-				c.minute = <uint>($div(v, 100) % 100) ;
+				c.hour = <uint>Math.trunc(v / 10000) ;
+				c.minute = <uint>(Math.trunc(v / 100) % 100) ;
 				c.second = <uint>(v % 100) ;
 				break ;
 			default: return false ;
@@ -939,14 +1042,14 @@ function _fillTime(c:TSTimeComp, hoursGroup:Nullable<string>, minutesGroup:Nulla
 	else {
 		c.hour = $unsigned(hoursGroup) ;
 		c.minute = $unsigned(minutesGroup) ;
-		if ($length(secondsGroup)) { c.second = $unsigned(secondsGroup) ; }
+		if ($strlen(secondsGroup)) { c.second = $unsigned(secondsGroup) ; }
 	}
 	return true ;
 }
 
 function _parsedt(s:Nullable<string>, withTime:boolean, form:TSDateForm=TSDateForm.Standard, opts:Iso8601ParseOptions={}) : TSDateComp|null {
 	if (form === TSDateForm.ISO8601 || form === TSDateForm.ISO8601C || form === TSDateForm.ISO8601L) { return $isostring2components(s, opts) ; }
-	if (!$length(s)) { return null ; }
+	if (!$isstring(s) || !s.length) { return null ; } // a non string (eg. an array, from JavaScript) used to throw
 	const g = _standardDateGroups(s!.trim(), withTime) ;
 	if (!$ok(g)) { return null ; }
 	const c:TSDateComp = { year:UINT_MIN, month:UINT_MIN, day:UINT_MIN, hour:UINT_MIN, minute:UINT_MIN, second:UINT_MIN }
@@ -979,19 +1082,19 @@ function _standardDateGroups(s:string, withTime:boolean):Nullable<StringDictiona
 	}
 	if (!withTime) { return null ; }
 	const g = _dateTimeGroups(s.slice(0, i), s.slice(i).trim(), DATE_PARSE_REGEX, TIME_PARSE_REGEX) ;
-	return $length(g?.n3) ? g : null ; // a time needs a complete date
+	return $strlen(g?.n3) ? g : null ; // a time needs a complete date
 }
 
 function _fillStandardDate(c:TSDateComp, g:StringDictionary, english:boolean):boolean {
 	const n1 = $unsigned(g.n1) ;
-	if (!$length(g.n2)) {
+	if (!$strlen(g.n2)) {
 		_fillPackedDayMonth(c, n1, english) ;
 		if (!c.year) { _completeWithToday(c) ; }
 		return true ;
 	}
 	if (english) { c.month = <uint>n1 ; c.day = $unsigned(g.n2) ; }
 	else         { c.day = <uint>n1 ; c.month = $unsigned(g.n2) ; }
-	if (!$length(g.n3)) { 
+	if (!$strlen(g.n3)) { 
 		_completeWithToday(c) ;
 		return true ;
 	}
@@ -1003,24 +1106,24 @@ function _fillStandardDate(c:TSDateComp, g:StringDictionary, english:boolean):bo
 // (day & month positions are swapped for the English form)
 function _fillPackedDayMonth(c:TSDateComp, n1:number, english:boolean) {
 	let lo:number, hi:number ;   // lo -> month (Standard) / day (English) ; hi -> the other
-	if (n1 >= 1010001)    { c.year = <uint>(n1 % 10000) ;     lo = $div(n1 % 1000000, 10000) ; hi = $div(n1, 1000000) ; }
-	else if (n1 >= 10101) { c.year = _adjustYear(n1 % 100) ;  lo = $div(n1 % 10000, 100) ;     hi = $div(n1, 10000) ; }
-	else if (n1 >= 101)   { lo = n1 % 100 ; hi = $div(n1, 100) ; }
-	else                  { lo = 0 ; hi = n1 ; }   // just a day
+	if (n1 >= 1010001)    { c.year = <uint>(n1 % 10000) ;     lo = Math.trunc((n1 % 1000000) / 10000) ; hi = Math.trunc(n1 / 1000000) ; }
+	else if (n1 >= 10101) { c.year = _adjustYear(n1 % 100) ;  lo = Math.trunc((n1 % 10000) / 100) ;     hi = Math.trunc(n1 / 10000) ; }
+	else if (n1 >= 101)   { lo = n1 % 100 ; hi = Math.trunc(n1 / 100) ; }
+	else                  { c.month = <uint>0 ; c.day = <uint>n1 ; return ; }   // just a day, whatever the form
 	c.month = <uint>(english ? hi : lo) ;
 	c.day   = <uint>(english ? lo : hi) ;
 }
 
 function _fillComputerDate(c:TSDateComp, g:StringDictionary):boolean {
 	const yc = $unsigned(g.n1) ;
-	if (!$length(g.n2)) {
+	if (!$strlen(g.n2)) {
 		if (g.n1.length !== 8) { return false ; } // in computer form we need all the digits
-		c.year  = <uint>$div(yc, 10000) ;
-		c.month = <uint>($div(yc, 100) % 100) ;
+		c.year  = <uint>Math.trunc(yc / 10000) ;
+		c.month = <uint>(Math.trunc(yc / 100) % 100) ;
 		c.day   = <uint>(yc % 100) ;
 		return true ;
 	}
-	if (!$length(g.n3)) { return false ; }
+	if (!$strlen(g.n3)) { return false ; }
 	c.year  = <uint>yc ;
 	c.month = $unsigned(g.n2) ;
 	c.day   = $unsigned(g.n3) ;

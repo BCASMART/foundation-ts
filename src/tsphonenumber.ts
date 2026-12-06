@@ -1,8 +1,8 @@
 import { $map } from "./array";
-import { $count, $defined, $isstring, $length, $ok, $value } from "./commons";
+import { $count, $defined, $isstring, $ok, $strlen, $value } from "./core";
 import { $random } from "./crypto";
 import { $ascii, $normspaces } from "./strings";
-import { TSCountry } from "./tscountry";
+import { TSCountry, TSCountryLike } from "./tscountry";
 import { $language, TSDefaults } from "./tsdefaults";
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 import { Ascending, Comparison, Descending, language, Nullable, Same } from "./types";
@@ -54,39 +54,43 @@ export enum PhoneValidity {
 export class TSPhoneNumber implements TSObject, TSLeafInspect, TSClone<TSPhoneNumber> {
 
     // the common static method to instantiate a new TSPhoneNumber object
-    static fromString(source:Nullable<string>, telcountry?:Nullable<TSCountry>):TSPhoneNumber|null {
+    static fromString(source:Nullable<string>, telcountry?:Nullable<TSCountryLike>):TSPhoneNumber|null {
         // for now we discard the encountered error
         const [phoneNumber, phoneCountry, validity, isMobile,] = $phoneFromString(source, telcountry) ;
         return validity === PhoneValidity.OK ? new TSPhoneNumber(phoneNumber!, phoneCountry!, isMobile) : null ;
     }
 
     // use this static method if you want to know why your phone number is wrong
-    static interpret(source:Nullable<string>, telcountry?:Nullable<TSCountry>):TSPhoneNumber|PhoneValidity {
+    static interpret(source:Nullable<string>, telcountry?:Nullable<TSCountryLike>):TSPhoneNumber|PhoneValidity {
         const [phoneNumber, phoneCountry, validity, isMobile,] = $phoneFromString(source, telcountry) ;
         return validity === PhoneValidity.OK ? new TSPhoneNumber(phoneNumber!, phoneCountry!, isMobile) : validity ;
     }
 
-    static validity(source:Nullable<string>, telcountry?:Nullable<TSCountry>):PhoneValidity {
+    static validity(source:Nullable<string>, telcountry?:Nullable<TSCountryLike>):PhoneValidity {
         const [,,validity,,] = $phoneFromString(source, telcountry) ; 
         return validity ;
     }
 
-    static exampleNumber(telcountry?:Nullable<TSCountry>):TSPhoneNumber|null {
-        const country = $value(telcountry, TSDefaults.defaults().defaultCountry) ;
-        const dummies = country.phonePlan.dummies ;
-        const count = $count(dummies) ;
-        if (count) {
-            const dummy = dummies[$random(count)] ;
+    static exampleNumber(telcountry?:Nullable<TSCountryLike>):TSPhoneNumber|null {
+        const tc = _telCountry(telcountry) ;
+        if (tc === null) { return null ; } // an unknown code or a value which is not a country
+        const country = $value(tc, TSDefaults.defaults().defaultCountry) ;
+        // the dummies are tried in a random order: a dummy may not be a valid number for the phone plan
+        // (like the French fiction numbers 06 39 98, refused by the mobile regex: null was returned once in 6)
+        const dummies = [...country.phonePlan.dummies] ;
+        while (dummies.length) {
+            const [dummy] = dummies.splice($random(dummies.length), 1) ;
             const parts = dummy.split('X') ;
             const n = $count(parts) ;
             if (n > 1) {
                 let s = parts[0] ;
                 const ref = '0123456789' ;
-                for (let i = 0 ; i < n ; i++) {
+                for (let i = 1 ; i < n ; i++) {
                     s += ref[$random(10)] ;
                     s += parts[i] ;
                 }
-                return this.fromString(s, country) ;
+                const ret = this.fromString(s, country) ;
+                if ($ok(ret)) { return ret ; }
             }
         }
         return null ;
@@ -168,12 +172,12 @@ export class TSPhoneNumber implements TSObject, TSLeafInspect, TSClone<TSPhoneNu
 
     public toString(format?:Nullable<string>, translation?:Nullable<language|'default'|'native'>):string {
         if (!$defined(format)) { return this._standardNumber() ; }
-        if (!$length(format)) { format = this.country.phonePlan.format ; }
+        if (!$strlen(format)) { format = this.country.phonePlan.format ; }
         const fmt = format! ;
         const fmtlen = fmt.length ;
         const trunk = this.country.phonePlan.trunkCode ;
         const state:PhoneFormatState = {
-            number:$length(trunk) > 0 && this.number.startsWith(trunk) ? this.number.slice(1) : this.number,
+            number:$strlen(trunk) > 0 && this.number.startsWith(trunk) ? this.number.slice(trunk.length) : this.number, // the whole trunk code (only its first character used to be removed)
             pos:0,
             ret:''
         } ;
@@ -220,7 +224,7 @@ export class TSPhoneNumber implements TSObject, TSLeafInspect, TSClone<TSPhoneNu
         const p = this.country.phonePlan ;
         const t = p.trunkCode ;
         const n = this.number ; 
-        return `+${p.dialCode}${!compact?" ":""}${$length(t) > 0 && n.startsWith(t) ? n.slice(t.length) : n}` ; 
+        return `+${p.dialCode}${!compact?" ":""}${$strlen(t) > 0 && n.startsWith(t) ? n.slice(t.length) : n}` ; 
     }
 
 }
@@ -260,17 +264,35 @@ interface PhoneCountryCandidate {
     isMobile:boolean|undefined ;
 }
 
-export function $phoneFromString(source:Nullable<string>, telcountry?:Nullable<TSCountry>):[string|null, TSCountry|null, PhoneValidity, boolean|undefined, number|undefined] {
+export function $phoneFromString(source:Nullable<string>, country?:Nullable<TSCountryLike>):[string|null, TSCountry|null, PhoneValidity, boolean|undefined, number|undefined] {
+    const telcountry = _telCountry(country) ;
+    if (telcountry === null) { return [null, null, PhoneValidity.CountryNotFound, undefined, 12] ; }
     const ascii =  $ascii($normspaces(source, { replacer:"", strict:true })) ; // remove all spaces (except new lines) and make the string ASCII
     if (!$ok(ascii)) { return [ascii, null, PhoneValidity.MalformedNumber, false, 0] ; }
 
     const prefixed = _phoneWithNormalizedParenthesis(ascii) ;
     if (Array.isArray(prefixed)) { return prefixed ; }
-    if (prefixed.s.length < prefixed.min) { return [prefixed.s, null, PhoneValidity.WrongLength, undefined, 2] ; }
+    if (prefixed.s.length < _minimalPhoneLength(prefixed, telcountry)) { return [prefixed.s, null, PhoneValidity.WrongLength, undefined, 2] ; }
 
     // enougth room to have +Xnnnn or +XXXnn or +(X)nnnn or +(XXX)nn
     const origin = _phoneOrigin(prefixed.s, telcountry) ;
     return Array.isArray(origin) ? origin : _phoneFromNationalNumber(origin, telcountry) ;
+}
+
+// a country code is accepted (converted with TSCountry.country()); a value which is not a country used to throw a TypeError.
+// returns undefined for an absent country (the default one is used) and null for an unknown code or any other value
+function _telCountry(v:unknown):TSCountry|null|undefined {
+    if (v === null || v === undefined) { return undefined ; }
+    if (v instanceof TSCountry) { return v ; }
+    return typeof v === 'string' || typeof v === 'number' ? TSCountry.country(v) : null ;
+}
+
+// a national number (without international prefix) may be shorter than 5 characters (like '2735' in LU):
+// its minimal length is the one of the phone plan (it used to be 5 for all the numbers)
+function _minimalPhoneLength(prefixed:{s:string, min:number}, telcountry?:Nullable<TSCountry>):number {
+    if (prefixed.s.startsWith('+') || prefixed.s.startsWith('00') || prefixed.s.startsWith('(')) { return prefixed.min ; }
+    const p = $value(telcountry, TSDefaults.defaults().defaultCountry).phonePlan ;
+    return Math.max(1, Math.min(prefixed.min, $strlen(p.trunkCode) + p.minDigits)) ;
 }
 
 // here if we have something like :
@@ -304,6 +326,14 @@ function _phoneOrigin(s:string, telcountry?:Nullable<TSCountry>):PhoneOrigin|Pho
         }
         return { s:s.slice(start), countries:countries, localNumber:false } ;
     }
+    return _nationalPhoneOrigin(s, telcountry) ;
+}
+
+// since 1.8.14, the separators are also removed from a national number (like '06.12.34.56.78' or '(06) 12 34 56 78')
+function _nationalPhoneOrigin(s:string, telcountry?:Nullable<TSCountry>):PhoneOrigin|PhoneParsingResult {
+    const ns = _removeSeparators(s) ;
+    if (!$ok(ns)) { return [s, null, PhoneValidity.MalformedNumber, undefined, 13] ; }
+    s = ns! ;
     const defaultCountry = $value(telcountry, TSDefaults.defaults().defaultCountry) ;
     if (!s.startsWith(defaultCountry.phonePlan.trunkCode)) {
         return [s, defaultCountry, PhoneValidity.MissingTrunkCode, undefined, 7] ;
@@ -316,7 +346,11 @@ function _phoneFromNationalNumber(origin:PhoneOrigin, telcountry?:Nullable<TSCou
     const countries = origin.countries ;
     const presumedCountry = $count(countries) === 1 ? countries[0] : null ;
     let acceptableCountries = $map(countries, c => _phoneCountryCandidate(c, s)) ;
-    if (!acceptableCountries.length) { return [s, presumedCountry, PhoneValidity.CountryNotFound, undefined, 8] ; }
+    if (!acceptableCountries.length) { 
+        // a number which has the length of no phone plan has a wrong length (it used to be a country not found)
+        const validity = countries.some(c => _hasPhonePlanLength(c, s)) ? PhoneValidity.CountryNotFound : PhoneValidity.WrongLength ;
+        return [s, presumedCountry, validity, undefined, 8] ; 
+    }
 
     const countriesWithValidAreaCodes = acceptableCountries.filter(n => _numberInAreaCodes(s, n.country)) ;
     acceptableCountries = countriesWithValidAreaCodes.length > 0 ? countriesWithValidAreaCodes : acceptableCountries.filter(n => n.country.phonePlan.areaCodes.length === 0) ;
@@ -334,14 +368,21 @@ function _phoneFromNationalNumber(origin:PhoneOrigin, telcountry?:Nullable<TSCou
     return [s, c, PhoneValidity.OK, isMobile, undefined] ;
 }
 
+// the national number s without its trunk code, if it has the length of the phone plan of c
+function _phonePlanNumber(c:TSCountry, s:string):string|null {
+    const p = c.phonePlan ;
+    const t = p.trunkCode ;
+    const tlen = $strlen(t) ;
+    const str = tlen > 0 && s.startsWith(t) ? s.slice(tlen) : s ;
+    return str.length < p.minDigits || str.length > p.maxDigits ? null : str ;
+}
+function _hasPhonePlanLength(c:TSCountry, s:string):boolean { return $ok(_phonePlanNumber(c, s)) ; }
+
 // returns the country with its mobile status if s is a valid number for this country, null otherwise
 function _phoneCountryCandidate(c:TSCountry, s:string):PhoneCountryCandidate|null {
     const p = c.phonePlan ;
-    const t = p.trunkCode ;
-    const tlen = $length(t) ;
-    const str = tlen > 0 && s.startsWith(t) ? s.slice(tlen) : s ;
-    const strlen = str.length ;
-    if (strlen < p.minDigits || strlen > p.maxDigits) { return null ; }
+    const str = _phonePlanNumber(c, s) ;
+    if (!$ok(str)) { return null ; }
 
     const mobile = $ok(p.mobileRegex) && p.mobileRegex!.test(str) ;
     const landline = $ok(p.fixedLineRegex) && p.fixedLineRegex!.test(str) ;
@@ -416,6 +457,6 @@ function _findDialCode(s:string):[string, Array<TSCountry>] {
 }
 
 function _phoneLanguage(country:TSCountry, translation?:Nullable<language|'default'|'native'>) {
-    if (!$length(translation) || translation == 'default') { return $language() ; }
+    if (!$strlen(translation) || translation == 'default') { return $language() ; }
     return translation == 'native' ? country.nativeLanguage : translation ;
 }

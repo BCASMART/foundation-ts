@@ -1152,12 +1152,13 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
 
     group.unary('TSParser — enumeration on a type which does not support it', async (t) => {
         // these definitions used to throw "manager?.enum is not a function"
-        const a = TSParser.define({ _type:'boolean', _enum:[true] } as any)! ;
-        t.expect0(a.isValid).false() ;
-        t.expect1(a.errors).is([`Parser type 'boolean' does not support enumeration`, `Enumeration value 'true' is invalid for type 'boolean'`]) ;
-        const d = TSParser.define({ _type:'boolean', _enum:{ yes:true } } as any)! ;
-        t.expect2(d.isValid).false() ;
-        t.expect3(d.errors[0]).is(`Parser type 'boolean' does not support enumeration`) ;
+        // an invalid root definition gives null and its errors (it used to give an invalid parser)
+        const a:string[] = [] ;
+        t.expect0(TSParser.define({ _type:'boolean', _enum:[true] } as any, a)).null() ;
+        t.expect1(a).is([`Parser type 'boolean' does not support enumeration`, `Enumeration value 'true' is invalid for type 'boolean'`]) ;
+        const d:string[] = [] ;
+        t.expect2(TSParser.define({ _type:'boolean', _enum:{ yes:true } } as any, d)).null() ;
+        t.expect3(d[0]).is(`Parser type 'boolean' does not support enumeration`) ;
     }) ;
 
     group.unary('TSParser — encoding of absent values, unchecked items and items context', async (t) => {
@@ -1185,40 +1186,40 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
             return $ok(p) ? [...errors, ...p.errors] : ['<null>', ...errors] ;
         } ;
         // dictionaries
-        t.expect0(errs({ _keysType:'boolean', _valueItemsType:'int' })).is(['_keysType field is not a valid node key definition']) ;
-        t.expect1(errs({ _keysType:'data', _valueItemsType:'int' })).is(['_keysType field is not a valid node key definition']) ;
-        t.expect2(errs({ _keysType:'string', _valueItemsType:{ _type:'int', _default:1 } })).is(['_keysParser or _valuesParser cannot contain a default value']) ;
-        t.expect3(errs({ _keysType:{ _type:'string', _default:'a' }, _valueItemsType:'int' })).is(['_keysParser or _valuesParser cannot contain a default value']) ;
-        t.expect4(errs({ _keysType:'string', _valueItemsType:'int', _mandatory:'x' })).is(['_mandatory field should be a boolean']) ;
-        t.expect5(errs({ _keysType:'string', _valueItemsType:'int', _keysCase:'lowercase' })).is(['_keysCase field should not be set for a dictionary']) ;
+        t.expect0(errs({ _keysType:'boolean', _valueItemsType:'int' })).is(['<null>', '_keysType field is not a valid node key definition']) ;
+        t.expect1(errs({ _keysType:'data', _valueItemsType:'int' })).is(['<null>', '_keysType field is not a valid node key definition']) ;
+        t.expect2(errs({ _keysType:'string', _valueItemsType:{ _type:'int', _default:1 } })).is(['<null>', '_keysParser or _valuesParser cannot contain a default value']) ;
+        t.expect3(errs({ _keysType:{ _type:'string', _default:'a' }, _valueItemsType:'int' })).is(['<null>', '_keysParser or _valuesParser cannot contain a default value']) ;
+        t.expect4(errs({ _keysType:'string', _valueItemsType:'int', _mandatory:'x' })).is(['<null>', '_mandatory field should be a boolean']) ;
+        t.expect5(errs({ _keysType:'string', _valueItemsType:'int', _keysCase:'lowercase' })).is(['<null>', '_keysCase field should not be set for a dictionary']) ;
         t.expect6(errs({ _keysType:'string', _valueItemsType:'int', _acceptsUncheckedItems:false })).is(['_acceptsUncheckedItems field cannot be set for a dictionary node definition']) ;
         t.expect7(errs({ _valueItemsType:'int' })).is(['<null>', '_keysType field is not set for dictionary node definition']) ;
         t.expect8(errs({ _keysType:'string' })).is(['<null>', '_valueItemsType field is not set for a dictionary node definition']) ;
         // objects
-        t.expect9(errs({ a:'int', _keysCase:'weird' })).is(['_keysCase field should be one of standard,lowercase,uppercase']) ;
-        t.expectA(errs({ a:'int', _aliases:new Map([['X','a'], ['x','a']]), _aliasUnsensitive:true })).is(['_aliases field should not contain insensitive similar alias x twice.']) ;
-        t.expectB(errs({ a:'int', _mandatory:1 })).is(['_mandatory field should be a boolean']) ;
+        t.expect9(errs({ a:'int', _keysCase:'weird' })).is(['<null>', '_keysCase field should be one of standard,lowercase,uppercase']) ;
+        t.expectA(errs({ a:'int', _aliases:new Map([['X','a'], ['x','a']]), _aliasUnsensitive:true })).is(['<null>', '_aliases field should not contain insensitive similar alias x twice.']) ;
+        t.expectB(errs({ a:'int', _mandatory:1 })).is(['<null>', '_mandatory field should be a boolean']) ;
         t.expectC(errs({ _mandatory:true })).is(['<null>', 'empty object node definition']) ;
         t.expectD(errs({ '1a':'int', b:'int' })).is(["wrong key '1a' for object node definition"]) ;
         t.expectE(errs({ a:'nope', b:'int' })).is(['<null>', "Invalid parser type 'nope'"]) ;
         // arrays
-        t.expectF(errs({ _itemsType:'int', _min:-1 })).is(['wrong minimal size definition for array node']) ;
-        t.expectG(errs({ _itemsType:'int', _max:'x' })).is(['wrong maximal size definition for array node']) ;
-        t.expectH(errs({ _itemsType:'int', _min:3, _max:2 })).is(['maximal size < minimal size for array node']) ;
-        t.expectI(errs({ _itemsType:{ _type:'int', _default:1 } })).is(['_itemsParser cannot contain a default value']) ;
+        t.expectF(errs({ _itemsType:'int', _min:-1 })).is(['<null>', 'wrong minimal size definition for array node']) ;
+        t.expectG(errs({ _itemsType:'int', _max:'x' })).is(['<null>', 'wrong maximal size definition for array node']) ;
+        t.expectH(errs({ _itemsType:'int', _min:3, _max:2 })).is(['<null>', 'maximal size < minimal size for array node']) ;
+        t.expectI(errs({ _itemsType:{ _type:'int', _default:1 } })).is(['<null>', '_itemsParser cannot contain a default value']) ;
         t.expectJ(errs(['int', -1])).is(['wrong minimal size definition for array node']) ;
         t.expectK(errs(['int', 1, 'y'])).is(['wrong maximal size definition for array node']) ;
         t.expectL(errs([])).is(['<null>', 'wrong empty array node definition']) ;
         t.expectM(errs(['int', 1, 2, 3])).is(['<null>', 'wrong empty array node definition']) ;
         // leaves
-        t.expectN(errs({ _type:'int', _enum:5 })).is(["Bad enumeration definition for type 'int'"]) ;
-        t.expectO(errs({ _type:'int', _enum:[] })).is(["Empty enumeration definition array for type 'int'"]) ;
-        t.expectP(errs({ _type:'string', _enum:{} })).is(["Empty enumeration definition dictionary for type 'string'"]) ;
-        t.expectQ(errs({ _type:'string', _enum:{ '1a':'A' } })).is(["Wrong enumeration key '1a' for type 'string'"]) ;
-        t.expectR(errs({ _type:'int', _enum:{ a:'x' } })).is(["Enumeration value 'x' for key 'a' is invalid for type 'int'", "Empty enumeration definition dictionary for type 'int'"]) ;
-        t.expectS(errs({ _type:'int', _mandatory:true, _default:3 })).is(["Parser type 'int' cannot be mandatory and have a default value at the same time"]) ;
-        t.expectT(errs({ _type:'int', _default:'x' })).is(["Parser type 'int' cannot have x as default value"]) ;
-        t.expectU(errs({ _type:'nope' })).is(["Invalid parser type 'nope'"]) ;
+        t.expectN(errs({ _type:'int', _enum:5 })).is(['<null>', "Bad enumeration definition for type 'int'"]) ;
+        t.expectO(errs({ _type:'int', _enum:[] })).is(['<null>', "Empty enumeration definition array for type 'int'"]) ;
+        t.expectP(errs({ _type:'string', _enum:{} })).is(['<null>', "Empty enumeration definition dictionary for type 'string'"]) ;
+        t.expectQ(errs({ _type:'string', _enum:{ '1a':'A' } })).is(['<null>', "Wrong enumeration key '1a' for type 'string'"]) ;
+        t.expectR(errs({ _type:'int', _enum:{ a:'x' } })).is(['<null>', "Enumeration value 'x' for key 'a' is invalid for type 'int'", "Empty enumeration definition dictionary for type 'int'"]) ;
+        t.expectS(errs({ _type:'int', _mandatory:true, _default:3 })).is(['<null>', "Parser type 'int' cannot be mandatory and have a default value at the same time"]) ;
+        t.expectT(errs({ _type:'int', _default:'x' })).is(['<null>', "Parser type 'int' cannot have x as default value"]) ;
+        t.expectU(errs({ _type:'nope' })).is(['<null>', "Invalid parser type 'nope'"]) ;
     }) ;
 
     group.unary('TSParser — validation errors, enumerations encoding and helpers', async (t) => {
@@ -1426,9 +1427,9 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expect5(verrs({ _itemsType:'int', _checker:(a:any) => a.length === 1 }, [1, 2])).is([false, ['value specific check did fail.']]) ;
         t.expect6(verrs({ a:{ _itemsType:'int', _checker:(a:any) => a.length === 1 } }, { a:[1, 2] })).is([false, ['value.a specific check did fail.']]) ;
 
-        const bad = TSParser.define({ _itemsType:'int', _mandatory:'yes' } as any)! ;
-        t.expect7(bad.isValid).false() ;
-        t.expect8(bad.errors).is(['_mandatory field should be a boolean']) ;
+        const bad:string[] = [] ;
+        t.expect7(TSParser.define({ _itemsType:'int', _mandatory:'yes' } as any, bad)).null() ;
+        t.expect8(bad).is(['_mandatory field should be a boolean']) ;
     }) ;
 
     group.unary('TSParser — integer strings, absent optional values, checker options and enumeration tags', async (t) => {
@@ -1504,7 +1505,7 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         // definition errors
         const derrs = (node:any) => { const e:string[] = [] ; TSParser.define(node, e) ; return e ; } ;
         t.expect7(derrs({ a:'int', _normalizesKeys:true })).is(['_normalizesKeys field can only be set for a dictionary node definition']) ;
-        t.expect8(TSParser.define({ _keysType:'int', _valueItemsType:'string', _normalizesKeys:'yes' } as any)!.errors).is(['_normalizesKeys field should be a boolean']) ;
+        t.expect8(derrs({ _keysType:'int', _valueItemsType:'string', _normalizesKeys:'yes' })).is(['_normalizesKeys field should be a boolean']) ;
     }) ;
     group.unary("'date' and 'boolean' string values", async (t) => {
         const D = TSParser.define({ _type:'date' })!, B = TSParser.define({ _type:'boolean' })! ;
@@ -1515,6 +1516,18 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         const bools = ['true', ' TRUE ', 'Yés', 'nö', '1', '0', 'maybe', 'ｙｅｓ', ''] ;
         t.expect3(bools.map(s => B.validate(s) ? B.interpret(s) : null)).is([true, true, true, false, true, false, null, true, null]) ;
         t.expect4(bools.map(s => B.validate(s, { context:'json' }))).is([true, true, false, false, false, false, false, false, false]) ;
+    }) ;
+
+    group.unary("an empty 'data' value is written '' and read back (1.8.14)", async (t) => {
+        const P = TSParser.define({ d:'data!' })!, U = TSParser.define({ d:'data!' })! ;
+        const s = P.stringify({ d:new TSData() }) ;
+        t.expect0(s).is('{"d":""}') ;
+        t.expect1(P.parse(s)?.d?.length).is(0) ;
+        t.expect2(P.validate({ d:'' })).true() ;                     // '' is a present value for a mandatory data
+        t.expect3(P.validate({ d:'=' })).false() ;                   // a lone padding is not a data
+        t.expect4(P.validate({})).false() ;
+        t.expect5(U.validate({ d:'' }, { context:'url' })).true() ;
+        t.expect6(P.parse('{"d":"QUI="}')?.d).is($decodeBase64('QUI=')) ;
     }) ;
 }) ;
 

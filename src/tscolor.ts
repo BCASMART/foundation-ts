@@ -1,15 +1,16 @@
-import { $defined, $isnumber, $isstring, $isunsigned, $ok, $string, $keys, $length } from "./commons";
+import { $string, $keys } from "./commons";
+import { $ftrim, $isnumber, $isstring, $isunsigned, $ok, $round, $strlen } from "./core";
 import { $equal, $numcompare } from "./compare";
-import { $round } from "./number";
-import { $ftrim } from "./strings";
+import { TSCache } from "./tscache";
 import { TSError } from "./tserrors";
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 import { Comparison, Nullable, Same, StringDictionary, uint, UINT32_MAX, uint8, UINT8_MAX, UINT8_MIN } from "./types";
 import { $logheader, $logterm } from "./utils";
 
 /**
- * TSColor are immutable objects. RGB Colors may be cached, 
- * CMYK and Grayscale colors are not. It's a one class implementation
+ * TSColor are immutable objects. The web named colors and the blacks of
+ * the 3 color spaces are permanent instances, the other colors may be
+ * cached (a bounded cache). It's a one class implementation
  * of three colorspace. It's agains all OOD rules but it's efficient
  * in that case because of the proximity between CMYK and Grayscale
  * and the usage of primitives methods like rgb() or grayComponent() or
@@ -50,21 +51,28 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
     private readonly _name?: string ;
     // TSColor is immutable (private constructor, _channels/_opacity never
     // reassigned after it), so these derived tuples are computed at most once
-    // per instance and reused forever after. Typed `readonly` (compile-time
-    // only, zero runtime cost) rather than Object.freeze()'d : freezing a
-    // freshly-built 3-4 element array turned out to cost more than the whole
-    // rest of a single-access getter call, which defeated the point for the
-    // common "read one channel on many distinct color instances" workload.
+    // per instance and reused forever after, and returned by reference by rgb()
+    // and cmykComponents(). Since the colors are shared (permanent table and
+    // FIFO cache), these tuples are shared too: they are typed `readonly`
+    // (compile-time only) but NOT frozen, because in V8 freezing costs ~70 ns
+    // per tuple and reading a frozen array is several times slower (getters
+    // ~x3; measured in 1.8.14). Callers must never modify them (see rgb()).
     private _rgbCache?:readonly [uint8, uint8, uint8] ;
     private _cmykCache?:readonly [number, number, number, number] ;
 
-    // RGB colors : keyed by CSS-ish strings (hex forms, web color names).
-    private static __colorsCache:Map<string,TSColor>|undefined  ;
-    // CMYK/Grayscale colors : keyed by a single packed integer (see
-    // _cmykCacheKey() below) rather than a string — kept in a separate map
-    // since the key *type* differs, not just its construction.
-    private static __cmykColorsCache:Map<number,TSColor>|undefined  ;
-    private static readonly __colorCacheMaxSize = 16384 ;
+    // Since 1.8.14, the colors are kept in two tables, both filled at their first use (not when the module
+    // is loaded) :
+    //   - a permanent table, never evicted : the web named colors (found by their name, and by their key)
+    //     and the RGB, CMYK and grayscale blacks, which are thus always the same instances ;
+    //   - a private TSCache (fifo, not a named cache: it cannot be reached from outside) for all the other
+    //     colors, with one numeric key per color (see _rgbCacheKey() and _cmykCacheKey(): the RGB keys are
+    //     negative, the CMYK and grayscale ones are positive or zero, so they never collide). Its memory is
+    //     bounded and it keeps caching the new colors once full : a color which is not permanent may be a
+    //     new instance after its eviction (compare colors with isEqual()).
+    private static __namedColors:Map<string,TSColor>|undefined ;
+    private static __permanentColors:Map<number,TSColor>|undefined ;
+    private static __colorsCache:TSCache<number,TSColor>|undefined ;
+    private static readonly __colorCacheMaxCount = 2048 ;
 
     // THOSE ARE PRIMARY Grayscale or CMYK COLORS
     // TO GET RGB Colors use TSColor.rgb(). 
@@ -79,18 +87,17 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
 	public static blue()   { return TSColor.cmyk(1,1,0,0) ; }
 	
     public static fromString(rgbStringColor:Nullable<string>):TSColor | null {
-        const s = $ftrim(rgbStringColor).toLowerCase() ;
+        const s = _trimmedColorString(rgbStringColor) ;
         if (!s.length) { return null ; }
 
-        let color = TSColor._cachedColor(s) ;
-        if ($defined(color)) { return color ;}
-        const [channels, alpha] = TSColor._parseHexColorString(s) ;
-        if ($ok(channels)) {
-            color = new TSColor(TSColorSpace.RGB, channels, _toUnit(alpha)) ;
-            TSColor._cacheColor(color) ;
-            return color ;
+        // no web color name starts with '#' : such a string can only be a hex string
+        if (_charCode(s, 0) !== 0x23) {
+            const named = TSColor._namedColors().get(_lowerCaseColorString(s)) ;
+            if (named !== undefined) { return named ; }
         }
-        return null ;
+        // a hex string is parsed (in upper or lower case), then found by its key (the spellings of a color are not keys)
+        const packed = _parseHexColor(s) ;
+        return packed < 0 ? null : TSColor._rgbColorFromPacked(packed) ;
     }
 
 	public static rgb(stringColor: string):TSColor;
@@ -118,57 +125,49 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         return TSColor.rgb(0,0,0) ; // bad single parameter => we return a black color               
     }
 
+    // the rule of the 4 numeric factories (rgb(R,G,B,A), rgbcomponents(), cmyk(), grayscale()):
+    // a value which is not a finite number gives the black of the color space (the same shared instance),
+    // a finite value out of range is clamped.
+    // Since 1.8.14, a finite channel is clamped to [0, 255] and rounded (it used to give black).
     private static _rgbFromChannels(R:any, G:any, B:any, A:any):TSColor {
-        if (!$isunsigned(R, 0xff) || !$isunsigned(G, 0xff) || !$isunsigned(B, 0xff) || !$isunsigned(A, 0xff)) {
-            return TSColor.rgb(0,0,0) ; // bad 3/4 parameters => we return a black color               
+        if (!_allFinite(R, G, B, A)) {
+            return TSColor.rgb(0,0,0) ; // a channel which is not a finite number => we return the RGB black
         }
-        const s = _colorToStandardCSS(R as uint8,G as uint8,B as uint8, A as uint8) ;
-        let color = TSColor._cachedColor(s) ;
-        if ($defined(color)) { return color ;}
-        color = new TSColor(TSColorSpace.RGB, [R,G,B], _toUnit(A)) ;
-        TSColor._cacheColor(color) ;
-        return color ;
+        return TSColor._rgbColor(_channelByte(R), _channelByte(G), _channelByte(B), _channelByte(A)) ;
     }
 
-    public static rgbcomponents(r:number, g:number, b:number, opacity?:number) {
-        opacity = $ok(opacity) ? opacity! : 1 ;
-        if ($isnumber(r) && $isnumber(g) && $isnumber(b) && $isnumber(opacity)) {
-            r = _component(r) ;
-            g = _component(g) ;
-            b = _component(b) ;
-            opacity = _component(opacity) ;
-            return TSColor.rgb(_toByte(r), _toByte(g), _toByte(b), _toByte(opacity)) ;
-        }
-        TSError.throw('TSColor.rgbcomponents() : Bad parameters', { arguments:Array.from(arguments)}) ;
+    // rgbcomponents(), cmyk() and grayscale() follow the rule of rgb(R,G,B,A) : a parameter which is not
+    // a finite number gives the black of the color space (the same shared instance), the finite values are
+    // clamped to [0, 1] and an absent (null or undefined) opacity means 1.
+    // Before 1.8.14, they did throw a 'Bad parameters' TSError for a parameter which was not a finite number.
+    public static rgbcomponents(r:number, g:number, b:number, opacity?:number):TSColor {
+        opacity = _defaultOpacity(opacity) ;
+        if (!_allFinite(r, g, b, opacity)) { return TSColor.rgb(0,0,0) ; } // the RGB black
+        return TSColor.rgb(_toByte(_component(r)), _toByte(_component(g)), _toByte(_component(b)), _toByte(_component(opacity))) ;
     }
     
-    public static cmyk(C:number,M:number,Y:number,K:number, opacity?:number) {
-        opacity = $ok(opacity) ? opacity! : 1 ;
-        if ($isnumber(C) && $isnumber(M) && $isnumber(Y) && $isnumber(K) && $isnumber(opacity)) {
-            C = _component(C) ;
-            M = _component(M) ;
-            Y = _component(Y) ;
-            K = _component(K) ;
-            opacity = _component(opacity) ;
-            return TSColor._cmykColor(TSColorSpace.CMYK, [C,M,Y,K], opacity) ;
-        }
-        TSError.throw('TSColor.cmyk() : Bad parameters', { arguments:Array.from(arguments)}) ;
+    public static cmyk(C:number,M:number,Y:number,K:number, opacity?:number):TSColor {
+        opacity = _defaultOpacity(opacity) ;
+        if (!_allFinite(C, M, Y, K, opacity)) { return TSColor.cmyk(0,0,0,1) ; } // the CMYK black
+        return TSColor._cmykColor(TSColorSpace.CMYK, [_component(C), _component(M), _component(Y), _component(K)], _component(opacity)) ;
     }
 
-    public static grayscale(whiteIntensity:number, opacity?:number) {
-        opacity = $ok(opacity) ? opacity! : 1 ;
-        if ($isnumber(whiteIntensity) && $isnumber(opacity)) {
-            return TSColor._cmykColor(TSColorSpace.Grayscale, [0, 0, 0, 1 - _component(whiteIntensity)], _component(opacity)) ;
-        }
-        TSError.throw('TSColor.grayscale() : Bad parameters', { arguments:Array.from(arguments)}) ;
+    public static grayscale(whiteIntensity:number, opacity?:number):TSColor {
+        opacity = _defaultOpacity(opacity) ;
+        if (!_allFinite(whiteIntensity, opacity)) { return TSColor.grayscale(0) ; } // the grayscale black
+        return TSColor._cmykColor(TSColorSpace.Grayscale, [0, 0, 0, 1 - _component(whiteIntensity)], _component(opacity)) ;
     }
 
+    // logs the permanent colors (the web named colors, then the blacks), then the cached colors
     public static logColorCache() {
-        TSColor._cachedColor('yellow') ;
-        $logheader('TSColor cache:') ;
-        for (let [name, color] of TSColor.__colorsCache!) {
-            $logterm(`${name}: ${color.toString()}`) ;
+        $logheader('TSColor permanent colors:') ;
+        for (const [name, color] of TSColor._namedColors()) { $logterm(`${name}: ${color.toString()}`) ; }
+        for (const color of TSColor._permanentColors().values()) {
+            if (!color.name.length) { $logterm(`${color.colorSpace} black: ${color.toString()}`) ; }
         }
+        const cache = TSColor._colorsCache() ;
+        $logheader(`TSColor cache (${cache.size} / ${TSColor.__colorCacheMaxCount} colors):`) ;
+        for (const color of cache.values()) { $logterm(`${color.colorSpace}: ${color.toString()}`) ; }
     }
 
     /*
@@ -180,10 +179,17 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         this.colorSpace = colorSpace ;
         this._channels = channels ;
         this._opacity = opacity ;
-        if ($length(name)) { this._name = name! }
+        if ($strlen(name)) { this._name = name! }
     } 
 
     // ================== primitive methods =======================
+    /**
+     * Returns the RGB bytes of the color.
+     * For a CMYK or grayscale color, the returned array is the internal cache of
+     * the instance, shared by every user of this (cached, shared) color: it must
+     * never be modified (its type is readonly and, for performance reasons, it is
+     * not frozen). Copy it (`[...c.rgb()]`) if you need a mutable array.
+     */
     public rgb():readonly [uint8, uint8, uint8]  {
         if (this.colorSpace === TSColorSpace.RGB) {
             // native representation : nothing expensive to avoid recomputing,
@@ -206,6 +212,13 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         return [(1-K)*(1-C), (1-K)*(1-M), (1-K)*(1-Y)] ;
     }
 
+    /**
+     * Returns the CMYK components (in [0 .. 1]) of the color.
+     * For an RGB color, the returned array is the internal cache of the instance,
+     * shared by every user of this (cached, shared) color: it must never be
+     * modified (its type is readonly and, for performance reasons, it is not
+     * frozen). Copy it (`[...c.cmykComponents()]`) if you need a mutable array.
+     */
     public cmykComponents():readonly [number, number, number, number] {
         if (this.colorSpace !== TSColorSpace.RGB) {
             // native representation (CMYK or Grayscale, the latter stored as
@@ -282,7 +295,7 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         const s = l - Math.min(r, g, b);
         const h = _hue(r, g, b, l, s) ;
         let saturation = 0 ;
-        if (s) { saturation = l <= 0.5 ? s / (2 * l - s) : s / (2 - (2 * l - s)) ; }
+        if (s) { saturation = (2 * l - s) <= 1 ? s / (2 * l - s) : s / (2 - (2 * l - s)) ; } // 2*l-s = max+min = 2 * lightness
         return [
             $round(60 * (h < 0 ? h + 6 : h)),
             $round(100 * saturation),
@@ -355,7 +368,7 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
 
 	public valueOf(): number {
         const [R,G,B] = this.rgb() ;
-		return ((0xff - this.alpha) << 24) | (R << 16) | (G << 8) | B
+		return (((0xff - this.alpha) << 24) | (R << 16) | (G << 8) | B) >>> 0 ; // unsigned since 1.8.14 (it was negative for alpha <= 127)
 	}
 	public toUnsigned(): uint { return <uint>this.valueOf(); }
     public toNumber():number { return this.valueOf() ; }
@@ -363,7 +376,7 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
     public [Symbol.toPrimitive](hint: "number" | "string" | "default") {
         const [R,G,B] = this.rgb() ;
         if (hint === "string") { return _colorToStandardCSS(R, G, B, this.alpha) ; }
-        return ((0xff - this.alpha) << 24) | (R << 16) | (G << 8) | B ;
+        return (((0xff - this.alpha) << 24) | (R << 16) | (G << 8) | B) >>> 0 ;
     }
 
     // similar colors have the same RGB bytes and the same alpha, whatever their color spaces are
@@ -413,24 +426,13 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         return other instanceof TSColor ? $numcompare(this.luminance, other.luminance) : undefined ;
     }
 
-	public toString(opts: TSColorToStringOptions = {}): string {
+	public toString(opts?: Nullable<TSColorToStringOptions>): string {
+        if (!$ok(opts)) { opts = {}; }
         const colorSpace = $ok(opts.colorSpace) ? opts.colorSpace! : this.colorSpace ;
         let opacity ;
 
         if (colorSpace === TSColorSpace.RGB) {
-            const [R,G,B] = this.rgb() ;
-            const alpha = this.alpha ;
-
-            if ((this.alpha === 255 && !opts.rgbaCSSLike)  || !!opts.removeAlpha) {
-                if (!!opts.shortestCSS && _isShortRGB(R,G,B)) {
-                    return _colorToShortCSS(R, G, B, opts.uppercase) ;
-                }
-                return _colorToStandardCSS(R, G, B, undefined, opts.uppercase) ;
-            }
-            if (opts.rgbaCSSLike) {
-                return _colorToStandardCSS(R, G, B, alpha, opts.uppercase)
-            }
-            return `rgba(${R},${G},${B},${this.opacity})` ;
+            return this._toStringRGB(opts) ;
         }
         opacity = this.opacity ;
         const [C,M,Y,K] = this.cmykComponents() ;
@@ -439,7 +441,7 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         }
         return opacity === 1 || !!opts.removeAlpha ? `cmyk(${C},${M},${Y},${K})` : `cmyka(${C},${M},${Y},${K},${opacity})`
     }
-
+    
 	public toJSON(): any {
         switch (this.colorSpace) {
             case TSColorSpace.CMYK:{
@@ -460,6 +462,23 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
 	public toArray(): number[] { return [...this._channels, this.colorSpace === TSColorSpace.RGB ? this.alpha : this._opacity]; }
 
     // =============== private methods =========================
+
+    private _toStringRGB(opts: TSColorToStringOptions): string {
+        const [R,G,B] = this.rgb() ;
+        const alpha = this.alpha ;
+
+        if ((this.alpha === 255 && !opts.rgbaCSSLike)  || !!opts.removeAlpha) {
+            if (!!opts.shortestCSS && _isShortRGB(R,G,B)) {
+                return _colorToShortCSS(R, G, B, opts.uppercase) ;
+            }
+            return _colorToStandardCSS(R, G, B, undefined, opts.uppercase) ;
+        }
+        if (opts.rgbaCSSLike) {
+            return _colorToStandardCSS(R, G, B, alpha, opts.uppercase)
+        }
+        return `rgba(${R},${G},${B},${this.opacity})` ;    
+    }
+
     private _modifiedColorsColor(times:number, cmykFunction:(x:number)=>number, rgbFunction:(x:number)=>uint8): TSColor {
         if (this.colorSpace === TSColorSpace.RGB) {
             let [R,G,B] = this.rgb() ;
@@ -678,62 +697,24 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         yellow: "#ffff00",
         yellowgreen: "#9acd32",
     };
-    
-    private static readonly __WebColorsHexParsers:Array<StringColorRegex|null> = [
-        null, null, null,
-        {
-            rx: /^([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/,
-            short: true
-        },
-        {
-            rx: /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/,
-            short: true
-        },
-        {
-            rx: /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/,
-            short: true
-        },
-        {
-            rx: /^([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/,
-            short: false
-        },
-        {
-            rx: /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/,
-            short: false
-        },
-        {
-            rx: /^([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/,
-            short: false
-        },
-        {
-            rx: /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/,
-            short: false
-        }
-    ] ;
 
-    // RGB colors register under several keys (name, full hex, short hex...),
-    // hence the "+7" headroom reservation below. CMYK/Grayscale colors go
-    // through the separate _cacheCMYKColor()/_cachedCMYKColor() pair further
-    // down : they have no equivalent standard string form, so they're keyed
-    // by a single packed integer instead (see _cmykCacheKey()).
-    private static _cacheColor(c:TSColor) {
-        const cache = TSColor.__colorsCache ;
-        if (!$ok(c) || !$defined(cache) || c.colorSpace !== TSColorSpace.RGB || cache.size + 7 >= TSColor.__colorCacheMaxSize) { return ; }
-        const [R, G, B] = c.rgb() ;
-        const s = _colorToStandardCSS(R,G,B, c.alpha) ;
-        const l = $length(c.name) ;
-        if ((l > 0 && cache.has(c.name)) || (l === 0 && cache.has(s))) { return ; }
+    // the RGB color of these bytes : a permanent color, a cached one, or a new one (then cached)
+    private static _rgbColor(R:uint8, G:uint8, B:uint8, A:uint8):TSColor {
+        return TSColor._rgbColorFromPacked(_packRGBA(R, G, B, A)) ;
+    }
 
-        const keys = [s, s.slice(1)] ;
-        if (l > 0) { keys.unshift(c.name) ; }
-        if (c.alpha === 0xff) {
-            keys.push(s.slice(0,7), s.slice(1,7)) ;
-            if (_isShortRGB(R,G,B)) {
-                const short = _colorToShortCSS(R,G,B) ;
-                keys.push(short, short.slice(1)) ;
-            }
+    // the same, from the 4 bytes packed in one number (see _packRGBA())
+    private static _rgbColorFromPacked(packed:number):TSColor {
+        const key = _rgbCacheKey(packed) ;
+        const permanent = TSColor._permanentColors().get(key) ;
+        if (permanent !== undefined) { return permanent ; }
+        const cache = TSColor._colorsCache() ;
+        let color = cache.get(key) ;
+        if (color === undefined) {
+            color = new TSColor(TSColorSpace.RGB, [_byteOf(packed, 3), _byteOf(packed, 2), _byteOf(packed, 1)], _toUnit(_byteOf(packed, 0))) ;
+            cache.set(key, color) ;
         }
-        keys.forEach(k => cache.set(k, c)) ;
+        return color ;
     }
 
     // colorSpace is folded into the low bit of the key (rather than kept
@@ -747,58 +728,54 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
     private static _cmykColor(colorSpace:TSColorSpace, channels:number[], opacity:number):TSColor {
         const [C,M,Y,K] = channels ;
         const key = _cmykCacheKey(colorSpace, C, M, Y, K, opacity) ;
-        const cached = TSColor._cachedCMYKColor(key) ;
-        if ($defined(cached) && _sameComponents([...cached!._channels, cached!._opacity], [...channels, opacity])) { return cached! ; }
+        const cache = TSColor._colorsCache() ;
+        // the only permanent CMYK and grayscale colors are the blacks
+        const cached = key === __cmykBlackKey || key === __grayBlackKey ? TSColor._permanentColors().get(key) : cache.get(key) ;
+        if (cached !== undefined && _sameComponents([...cached._channels, cached._opacity], [...channels, opacity])) { return cached ; }
         const color = new TSColor(colorSpace, channels, opacity) ;
-        if (!$defined(cached)) { TSColor._cacheCMYKColor(color, key) ; }
+        if (cached === undefined) { cache.set(key, color) ; } // a quantized key already used is not replaced
         return color ;
     }
 
-    private static _cacheCMYKColor(c:TSColor, key:number) {
-        if (!$ok(c)) { return ; }
-        if (!$defined(TSColor.__cmykColorsCache)) { TSColor.__cmykColorsCache = new Map<number,TSColor>() ; }
-        if (TSColor.__cmykColorsCache.size + 1 < TSColor.__colorCacheMaxSize && !TSColor.__cmykColorsCache.has(key)) {
-            TSColor.__cmykColorsCache.set(key, c) ;
+    // the cache of the colors which are not permanent, created at its first use
+    private static _colorsCache():TSCache<number,TSColor> {
+        let cache = TSColor.__colorsCache ;
+        if (cache === undefined) {
+            cache = new TSCache<number,TSColor>({ policy:'fifo', maxCount:TSColor.__colorCacheMaxCount }) ;
+            TSColor.__colorsCache = cache ;
         }
+        return cache ;
     }
 
-    private static _cachedCMYKColor(key:number):TSColor|undefined {
-        return TSColor.__cmykColorsCache?.get(key) ;
+    // the permanent colors by key (filled at the first use)
+    private static _permanentColors():Map<number,TSColor> {
+        if (TSColor.__permanentColors === undefined) { TSColor._fillPermanentColors() ; }
+        return TSColor.__permanentColors! ;
     }
 
-    private static _cachedColor(c:string):TSColor|undefined {
-        if (!$defined(TSColor.__colorsCache)) {
-            TSColor.__colorsCache = new Map<string,TSColor>() ;
-            for (let name of $keys(TSColor.__TSWebColorNames)) {
-                const [channels, alpha] = TSColor._parseHexColorString(TSColor.__TSWebColorNames[name]) ;
-                if ($ok(channels)) {
-                    const c = new TSColor(TSColorSpace.RGB, channels, _toUnit(alpha), name as string) ;
-                    TSColor._cacheColor(c) ;
-                }
-            } ;
-        }
-        return TSColor.__colorsCache.get(c) ;
+    // the web named colors by name (lower case)
+    private static _namedColors():Map<string,TSColor> {
+        if (TSColor.__namedColors === undefined) { TSColor._fillPermanentColors() ; }
+        return TSColor.__namedColors! ;
     }
 
-
-    private static _parseHexColorString(s:string):[uint8[]|null, uint8] {
-        const len = $length(s) ;
-        const parser = len < 10 ? TSColor.__WebColorsHexParsers[len] : undefined ;
-        const m = $ok(parser) ? parser.rx.exec(s) : null ;
-        if (!$ok(m)) { return [null, UINT8_MIN] ; }
-
-        let channels:uint8[] = [] ;
-        for (let i = 0 ; i < 3 ; i++) { 
-            const v = Number.parseInt(m[i+1], 16) ;
-            if (!$isunsigned(v,0xFF)) { return [null, UINT8_MIN] ; }
-            channels[i] = <uint8>v ; 
+    private static _fillPermanentColors():void {
+        const names = new Map<string,TSColor>() ;
+        const colors = new Map<number,TSColor>() ;
+        for (const name of $keys(TSColor.__TSWebColorNames)) {
+            const packed = _parseHexColor(TSColor.__TSWebColorNames[name]) ;
+            if (packed >= 0) {
+                const c = new TSColor(TSColorSpace.RGB, [_byteOf(packed, 3), _byteOf(packed, 2), _byteOf(packed, 1)], _toUnit(_byteOf(packed, 0)), name as string) ;
+                names.set(name as string, c) ;
+                // for two names of the same color (eg. aqua and cyan), the key gives the last one, as before 1.8.14
+                colors.set(_rgbCacheKey(packed), c) ;
+            }
         }
-        let alpha = m.length === 5 ? <uint8>Number.parseInt(m[4], 16) : UINT8_MAX ;
-        if (parser!.short) { // #abc is #aabbcc, #abcd is #aabbccdd
-            channels = channels.map(v => ((v<<4) | v) as uint8) ;
-            if (m.length === 5) { alpha = <uint8>((alpha<<4) | alpha) ; }
-        }
-        return [channels, alpha] ;
+        // the RGB black is the 'black' web color
+        colors.set(__cmykBlackKey, new TSColor(TSColorSpace.CMYK, [0, 0, 0, 1], 1)) ;
+        colors.set(__grayBlackKey, new TSColor(TSColorSpace.Grayscale, [0, 0, 0, 1], 1)) ;
+        TSColor.__namedColors = names ;
+        TSColor.__permanentColors = colors ;
     }
 }
 
@@ -826,6 +803,87 @@ function _cmykCacheKey(colorSpace:TSColorSpace, C:number, M:number, Y:number, K:
     return v * 2 + (colorSpace === TSColorSpace.Grayscale ? 1 : 0) ;
 }
 
+// the keys of the permanent CMYK and grayscale blacks
+const __cmykBlackKey = _cmykCacheKey(TSColorSpace.CMYK, 0, 0, 0, 1, 1) ;
+const __grayBlackKey = _cmykCacheKey(TSColorSpace.Grayscale, 0, 0, 0, 1, 1) ;
+
+// the 4 bytes R, G, B, A packed in a safe integer (0 to 2^32-1)
+function _packRGBA(R:uint8, G:uint8, B:uint8, A:uint8):number {
+    return R * 0x1000000 + (G << 16) + (B << 8) + A ;
+}
+
+// the byte n (3: R, 2: G, 1: B, 0: A) of packed 4 bytes
+function _byteOf(packed:number, n:number):uint8 { return ((packed >>> (n * 8)) & 0xff) as uint8 ; }
+
+// cache key for RGB colors : the 4 packed bytes R, G, B, A (see _packRGBA()) as a negative safe integer
+// (-1 to -2^32), so that it never collides with the CMYK and grayscale keys, which are positive or zero
+function _rgbCacheKey(packed:number):number { return -1 - packed ; }
+
+// String.prototype.charCodeAt called directly : the methods foundation-ts adds to String.prototype put it in
+// a slower (dictionary) mode, which makes each s.charCodeAt() lookup cost more than the parsing itself
+const __charCodeAt = String.prototype.charCodeAt ;
+function _charCode(s:string, i:number):number { return __charCodeAt.call(s, i) ; }
+
+// Since 1.8.14, the hex strings are parsed on their char codes (no regular expression, no parseInt(), no
+// substrings). The accepted forms are the same as before : 'rgb', '#rgb', '#rgba', 'rrggbb', '#rrggbb',
+// 'rrggbbaa' and '#rrggbbaa' (but not 'rgba'), in upper or lower case. Returns the packed bytes (see
+// _packRGBA(), the alpha is 0xff when absent) or -1 for a string which is not a hex color.
+function _parseHexColor(s:string):number {
+    const start = _charCode(s, 0) === 0x23 ? 1 : 0 ; // '#'
+    const digits = s.length - start ;
+    if (digits === 3 || (digits === 4 && start === 1)) { return _parseShortHex(s, start, digits) ; }
+    if (digits === 6 || digits === 8) { return _parseLongHex(s, start, digits) ; }
+    return -1 ;
+}
+
+// 'rgb' or 'rgba' : each digit is doubled
+function _parseShortHex(s:string, start:number, digits:number):number {
+    let packed = 0 ;
+    for (let i = 0 ; i < digits ; i++) {
+        const d = _hexDigit(_charCode(s, start + i)) ;
+        if (d < 0) { return -1 ; }
+        packed = packed * 256 + d * 17 ;
+    }
+    return digits === 3 ? packed * 256 + 0xff : packed ;
+}
+
+// 'rrggbb' or 'rrggbbaa'
+function _parseLongHex(s:string, start:number, digits:number):number {
+    let packed = 0 ;
+    for (let i = 0 ; i < digits ; i += 2) {
+        const h = _hexDigit(_charCode(s, start + i)) ;
+        const l = _hexDigit(_charCode(s, start + i + 1)) ;
+        if (h < 0 || l < 0) { return -1 ; }
+        packed = packed * 256 + h * 16 + l ;
+    }
+    return digits === 6 ? packed * 256 + 0xff : packed ;
+}
+
+// the value of a hex digit char code ('0'-'9', 'a'-'f', 'A'-'F'), or -1
+function _hexDigit(c:number):number {
+    if (c >= 0x30 && c <= 0x39) { return c - 0x30 ; }
+    const lc = c | 0x20 ; // 'A'-'F' to 'a'-'f' (only them, and 'a'-'f' themselves, give 'a'-'f')
+    return lc >= 0x61 && lc <= 0x66 ? lc - 0x57 : -1 ;
+}
+
+// the color string, trimmed like $ftrim() does, without calling it for the usual strings which begin and
+// end with a printable ASCII char (no white space is one of them)
+function _trimmedColorString(s:Nullable<string>):string {
+    if (typeof s !== 'string' || !s.length) { return '' ; }
+    return _isPrintableASCII(_charCode(s, 0)) && _isPrintableASCII(_charCode(s, s.length - 1)) ? s : $ftrim(s) ;
+}
+
+function _isPrintableASCII(c:number):boolean { return c > 0x20 && c < 0x7f ; }
+
+// the color string in lower case, without calling toLowerCase() for an ASCII string without upper case char
+function _lowerCaseColorString(s:string):string {
+    for (let i = 0 ; i < s.length ; i++) {
+        const c = _charCode(s, i) ;
+        if (c > 0x7f || (c >= 0x41 && c <= 0x5a)) { return s.toLowerCase() ; }
+    }
+    return s ;
+}
+
 function _isShortRGB(R:uint8, G:uint8, B:uint8) {
     return (R >> 4 & 0x0f) === (R & 0x0f) && 
            (G >> 4 & 0x0f) === (G & 0x0f) &&
@@ -844,11 +902,11 @@ function _colorToStandardCSS(R:uint8, G:uint8, B:uint8, A?:Nullable<uint8>, uppe
                   : `#${R.toHex2(lc)}${G.toHex2(lc)}${B.toHex2(lc)}`
 }
 
-interface StringColorRegex {
-    rx: RegExp ;
-    short:boolean ;
-}
 function _component(x:number):number { return Number.isNaN(x) ? 0 : Math.min(1, Math.max(0, x)) ; }
+// a finite RGB channel (or alpha) clamped to [0, 255] and rounded to the nearest integer
+function _channelByte(x:number):uint8 { return Math.round(Math.min(UINT8_MAX, Math.max(UINT8_MIN, x))) as uint8 ; }
+function _allFinite(...values:any[]):boolean { return values.every(v => $isnumber(v)) ; }
+function _defaultOpacity(opacity:Nullable<number>):number { return $ok(opacity) ? opacity! : 1 ; }
 
 // hue in sextants (before the * 60 and the negative values correction)
 // max is the greatest RGB component and delta the difference between the greatest and the smallest one

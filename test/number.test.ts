@@ -31,6 +31,11 @@ export const numberGroups = TSTest.group("Commons number functions", async (grou
         t.expectL(p.round(6)).is(-0.142857) ;
         t.expectM(n.round(7)).is(0.1428571) ;
         t.expectN(p.round(7)).is(-0.1428571) ;
+        t.expectO($round(2**53)).is(2**53) ;
+        t.expectP($round(Number.MAX_VALUE)).is(Number.MAX_VALUE) ;
+        t.expectQ($round(1.5, 400)).is(1.5) ;
+        t.expectR($round(5, -400)).is(0) ;
+        t.expectS($round(-1250, -2)).is(-1300) ;
         t.expectX(Number.NaN.round(7)).toBeNaN() ;
         t.expectY(Number.NEGATIVE_INFINITY.round(7)).is(Number.NEGATIVE_INFINITY) ;
         t.expectZ(Number.POSITIVE_INFINITY.round(7)).is(Number.POSITIVE_INFINITY) ;

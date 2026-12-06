@@ -140,7 +140,52 @@ export const countriesGroups = TSTest.group("Testing TSCountry class", async (gr
         t.expect5(TSCountry.countryForVATNumber('FR123')).null() ;
         t.expect6(TSCountry.countryForVATNumber(null)).null() ;
     }) ;
+    group.unary('TSCountry instances are deeply frozen', async (t) => {
+        const isTypeError = (e:any) => e instanceof TypeError ;
+        const fr = TSCountry.country('FR')! ;
+        const frozen = (v:any) => Object.isFrozen(v) ;
+        t.expect0(C.every(c => frozen(c) && frozen(c.names) && frozen(c.domains) && frozen(c.spokenLanguages))).true() ;
+        t.expect1(C.every(c => frozen(c.phonePlan) && frozen(c.phonePlan.areaCodes) && frozen(c.phonePlan.dummies))).true() ;
+        t.expect2(C.every(c => frozen(c.locales) && frozen(c.locales.names) && frozen(c.locales.months) && frozen(c.locales.unitNames) && frozen(c.locales.unitNames.day))).true() ;
+        t.expect3(() => { (fr as any).currency = 'USD' ; }).toThrow(isTypeError) ;
+        t.expect4(() => { (fr as any).foo = 1 ; }).toThrow(isTypeError) ;
+        t.expect5(() => { (fr.names as any).fr = 'Gaule' ; }).toThrow(isTypeError) ;
+        t.expect6(() => { fr.domains.push('.gaule') ; }).toThrow(isTypeError) ;
+        t.expect7(() => { fr.spokenLanguages.length = 0 ; }).toThrow(isTypeError) ;
+        t.expect8(() => { (fr.phonePlan as any).dialCode = '0' ; }).toThrow(isTypeError) ;
+        t.expect9(() => { fr.phonePlan.dummies.splice(0) ; }).toThrow(isTypeError) ;
+        t.expectA(() => { (fr.locales as any).dateFormat = '%Y' ; }).toThrow(isTypeError) ;
+        t.expectB(() => { (fr.locales.months as any)[0] = 'X' ; }).toThrow(isTypeError) ;
+        t.expectC([fr.names.fr, fr.currency, fr.phonePlan.dialCode, fr.locales.months[0]]).is(['France', 'EUR', '33', 'janvier']) ;
+        // the RegExp are not frozen and still usable (twice in a row)
+        const re = $ok(fr.phonePlan.mobileRegex) ? fr.phonePlan.mobileRegex! : fr.phonePlan.regex! ;
+        t.expectD(Object.isFrozen(re)).false() ;
+        t.expectE(re.test('612345678') === re.test('612345678')).true() ;
+    }) ;
+
+    group.unary('An external call to TSCountry.__loadCountries() does not alter the countries', async (t) => {
+        const fr = TSCountry.country('France') ;
+        const language = TSCountry.country('FR')?.locales.language ;
+        const n = TSCountry.countries().length ;
+        t.expect0((TSCountry as any).__loadCountries(new Map(), [])).undef() ;
+        t.expect1(TSCountry.country('France')).toStrictlyBe(fr) ;
+        t.expect2(TSCountry.country('FR')?.locales.language).toBe(language) ;
+        t.expect3(TSCountry.countries().length).toBe(n) ;
+    }) ;
+
     if (!$inbrowser()) {
+        group.unary("An external call to TSCountry.__loadCountries() before the defaults loads them normally", async (t) => {
+            // in a fresh process, the arguments of the external call are ignored: the countries
+            // are loaded by TSDefaults.defaults() with the managed locales and languages
+            const script = `const { TSCountry } = require(${JSON.stringify(join(__dirname, '../src/tscountry'))}) ;
+                            const ret = TSCountry.__loadCountries(new Map(), []) ;
+                            console.log(JSON.stringify([ ret === undefined, TSCountry.country('France')?.alpha2Code, 
+                                TSCountry.country('Allemagne')?.alpha2Code, TSCountry.country('FR')?.locales.language, 
+                                TSCountry.country('FR')?.locales.months[0] ])) ;` ;
+            const out = execFileSync(process.execPath, ['--no-warnings', '-e', script], { encoding:'utf8' }) ;
+            t.expect0(JSON.parse(out)).is([true, 'FR', 'DE', 'fr', 'janvier']) ; // don't replace this by $jsonparse(). Data comes from a script written by the test itself
+        }) ;
+
         group.unary("TSCountry static accessors load the countries", async (t) => {
             // in a fresh process, only TSCountry.country() and countries() used to load the countries:
             // the other static accessors did throw "Cannot read properties of undefined"

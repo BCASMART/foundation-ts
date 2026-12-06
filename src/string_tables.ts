@@ -37,17 +37,17 @@ export const FoundationLeftTrimRegex = new RegExp(`^[${FoundationWhiteSpaces}]+`
 export const FoundationRightTrimRegex = new RegExp(`[${FoundationWhiteSpaces}]+$`) ;
 
 /** @internal */
-export const FoundationWhiteSpacesNumberCodeSet:Set<number> = _whiteSpacesAsNumberSet(FoundationWhiteSpaces) ;
+export const FoundationWhiteSpacesNumberCodeSet:ReadonlySet<number> = _whiteSpacesAsNumberSet(FoundationWhiteSpaces) ;
 /** @internal */
-export const FoundationWhiteSpacesStringCodeSet:Set<string> = _whiteSpaceAsStringSet(FoundationWhiteSpaces) ;
+export const FoundationWhiteSpacesStringCodeSet:ReadonlySet<string> = _whiteSpaceAsStringSet(FoundationWhiteSpaces) ;
 /** @internal */
-export const FoundationNewLineNumberCodeSet:Set<number> = _whiteSpacesAsNumberSet(FoundationNewLines) ;
+export const FoundationNewLineNumberCodeSet:ReadonlySet<number> = _whiteSpacesAsNumberSet(FoundationNewLines) ;
 /** @internal */
-export const FoundationNewLineStringCodeSet:Set<string> = _whiteSpaceAsStringSet(FoundationNewLines) ;
+export const FoundationNewLineStringCodeSet:ReadonlySet<string> = _whiteSpaceAsStringSet(FoundationNewLines) ;
 /** @internal */
-export const FoundationStricWhiteSpacesNumberCodeSet:Set<number> = _whiteSpacesAsNumberSet(FoundationStrictWhiteSpaces) ;
+export const FoundationStricWhiteSpacesNumberCodeSet:ReadonlySet<number> = _whiteSpacesAsNumberSet(FoundationStrictWhiteSpaces) ;
 /** @internal */
-export const FoundationStrictWhiteSpacesStringCodeSet:Set<string> = _whiteSpaceAsStringSet(FoundationStrictWhiteSpaces) ;
+export const FoundationStrictWhiteSpacesStringCodeSet:ReadonlySet<string> = _whiteSpaceAsStringSet(FoundationStrictWhiteSpaces) ;
 
 function _whiteSpacesAsNumberSet(reference:string):Set<number> {
     let ret = new Set<number>() ;

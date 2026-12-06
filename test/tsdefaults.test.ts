@@ -120,6 +120,42 @@ export const defaultsGroups = [
             t.expect7(() => D.addLocalizations(Languages.fr, 42 as any)).throws(/non string-dictionary/) ;
         }) ;
 
+        group.unary('Locales and localization dictionaries are frozen', async (t) => {
+            const isTypeError = (e:any) => e instanceof TypeError ;
+            const frozen = (v:any) => Object.isFrozen(v) ;
+            const fr = $locales('fr') ;
+            t.expect0(fr === D.locales('fr') && fr === D.locales('Français')).true() ;
+            t.expect1(frozen(fr) && frozen(fr.names) && frozen(fr.months) && frozen(fr.shortDays) && frozen(fr.ampm)).true() ;
+            t.expect2(frozen(fr.continentNames) && frozen(fr.unitNames) && frozen(fr.unitNames.day)).true() ;
+            t.expect3(D.managedLanguages().every(l => { const loc = D.locales(l) ; return frozen(loc) && frozen(loc.months) && frozen(loc.unitNames) ; })).true() ;
+            t.expect4(() => { (fr as any).dateFormat = '%Y' ; }).toThrow(isTypeError) ;
+            t.expect5(() => { (fr.months as any)[0] = 'X' ; }).toThrow(isTypeError) ;
+            t.expect6(() => { (fr.names as any).fr = 'X' ; }).toThrow(isTypeError) ;
+            t.expect7(() => { (fr.unitNames.day as any).push('X') ; }).toThrow(isTypeError) ;
+            t.expect8([fr.language, fr.months[0], fr.names.fr, $locales().language]).is(['fr', 'janvier', 'français', D.defaultLanguage]) ;
+
+            // TSCountry locales: a frozen shallow copy (possibly with specific locales)
+            const c = TSCountry.country('FR')! ;
+            t.expect9(frozen(c.locales) && c.locales.months === fr.months && c.locales.language === 'fr').true() ;
+            t.expectA(D.locales(c) === c.locales && $locales(c) === c.locales && c.locales !== fr).true() ;
+
+            // localization dictionaries
+            const mine:any = { frozenTest:'gelé', sub:'x' } ;
+            D.addLocalizations(Languages.fr, mine) ;
+            const l1 = D.localizations('fr') ;
+            t.expectB(frozen(l1) && l1.frozenTest === 'gelé' && l1.hello === 'bonjour').true() ;
+            t.expectC(frozen(mine) || l1 === mine).false() ;                           // caller's object untouched
+            mine.frozenTest = 'changed' ;                                                // and still writable
+            t.expectD(D.localizations('fr').frozenTest).is('gelé') ;
+            t.expectE(() => { (l1 as any).frozenTest = 'X' ; }).toThrow(isTypeError) ;
+            D.addLocalizations(Languages.fr, { frozenTest:'glacé', other:'autre' }) ;    // override + add
+            const l2 = D.localizations('fr') ;
+            t.expectF(frozen(l2) && l2 !== l1 && l2.frozenTest === 'glacé' && l2.other === 'autre' && l2.hello === 'bonjour').true() ;
+            t.expectG(l1.frozenTest).is('gelé') ;                                        // previous dictionary unchanged
+            D.addLocalizations(Languages.en, { frozenTest:'frozen' }) ;                  // first dictionary of a language
+            t.expectH(frozen(D.localizations('en')) && D.localizations('en').frozenTest === 'frozen').true() ;
+        }) ;
+
         group.unary('setDefaultCountry() / setDefaultLanguage() / setDefaultCurrency()', async (t) => {
             const fr = D.defaultCountry ;
             const gb = TSCountry.country('GB')! ;

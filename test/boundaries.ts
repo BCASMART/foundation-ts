@@ -1,5 +1,5 @@
-// Shared boundary / edge-case fixtures for reuse across test files.
-// See TestProposals.md P3 #4.
+// Shared boundary / edge-case fixtures and seeded random generators, for reuse across test files.
+// See TestProposals.md P3 #1 and #4.
 
 import { INT32_MAX, INT32_MIN, UINT32_MAX } from "../src/types";
 
@@ -48,3 +48,32 @@ export const CollectionShapes = {
     emptySet: new Set<any>(),
     emptyMap: new Map<any, any>(),
 } ;
+
+// ============ seeded random generators ============
+// mulberry32: a small seeded generator, so that the drawn values are the same at each run
+// (a failure can be replayed: the tests put the drawn value in their labels)
+export type RandomGenerator = () => number ;
+export const RANDOM_SEED = 1814 ;
+
+export function seededGenerator(seed:number):RandomGenerator {
+    let a = seed >>> 0 ;
+    return () => {
+        a = (a + 0x6D2B79F5) >>> 0 ;
+        let t = a ;
+        t = Math.imul(t ^ (t >>> 15), t | 1) ;
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61) ;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296 ;
+    } ;
+}
+export const randomInt = (r:RandomGenerator, min:number, max:number) => min + Math.floor(r() * (max - min + 1)) ; // [min, max]
+export const randomPick = <T>(r:RandomGenerator, a:readonly T[]):T => a[Math.floor(r() * a.length)] ;
+export const randomBytes = (r:RandomGenerator, n:number) => Uint8Array.from({ length:n }, () => randomInt(r, 0, 255)) ;
+export const randomWord = (r:RandomGenerator, chars:string, min:number, max:number) => Array.from({ length:randomInt(r, min, max) }, () => randomPick(r, [...chars])).join('') ;
+
+// all the fixtures above, in one list: the values a function must survive (it may refuse them, never crash)
+export const AllEdgeValues:any[] = [
+    ...IntegerBoundaries, ...NonFiniteNumbers, ...ForeignValues, ...Object.values(StringEdges), ...Object.values(CollectionShapes)
+] ;
+// an edge value, or a JSON compatible one (no undefined, function, symbol, bigint, NaN or infinite number)
+export const randomEdgeValue = (r:RandomGenerator) => randomPick(r, AllEdgeValues) ;
+export const JSONEdgeValues:any[] = AllEdgeValues.filter(v => v !== undefined && !['function', 'symbol', 'bigint'].includes(typeof v) && !(typeof v === 'number' && !Number.isFinite(v)) && !(v instanceof Set) && !(v instanceof Map)) ;

@@ -1,7 +1,8 @@
 import { INT16_MIN, INT16_MAX, INT32_MAX, INT32_MIN, Nullable, UINT32_MAX, UINT16_MAX, INT8_MIN, INT8_MAX, UINT8_MAX, UINT_MAX, TSDictionary, INT_MIN, INT_MAX, TSCountrySet, TSCurrencySet, TSLanguageSet, TSContinentSet, language, continent, currency, country } from "./types";
-import { $UUID, $count, $defined, $email, $int, $isarray, $isbool, $isdataobject, $isemail, $isfunction, $isint, $isnumber, $issafekey, $isobject, $isphonenumber, $isstring, $isunsigned, $isurl, $isuuid, $keys, $length, $objectcount, $ok, $string, $unsigned, $value, $valueornull, $isipaddress, $isipv4, $isipv6 } from "./commons";
+import { $UUID, $email, $int, $isdataobject, $isemail, $isphonenumber, $isurl, $isuuid, $keys, $objectcount, $string, $unsigned, $isipaddress, $isipv4, $isipv6 } from "./commons";
+import { $count, $defined, $ftrim, $isarray, $isbool, $isfunction, $isint, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $ok, $strlen, $value, __isURL } from "./core";
 import { $bufferFromHexaString, $decodeBase64, $decodeBase64URL, $encodeBase64, $encodeBase64URL, $encodeHexa } from "./data";
-import { $ascii, $ftrim } from "./strings";
+import { $ascii } from "./strings";
 
 import { TSCharset } from "./tscharset";
 import { TSColor, TSColorSpace } from "./tscolor";
@@ -158,7 +159,8 @@ export abstract class TSParser {
     protected _natify?:TSParserNatifier = undefined ;
 
     public static define(rootNode:TSNode, errors?:Nullable<Array<string>>):TSParser|null {
-        return $valueornull(_structureConstruction(rootNode, errors)) ;
+        // an invalid root parser is not returned anymore: its errors are pushed in errors, like the sub nodes ones
+        return _validSubParser(rootNode, errors) ;
     }
     
     public get isValid():boolean { return this.errors.length === 0 ; }
@@ -305,7 +307,8 @@ class TSDictionaryParser extends TSParser {
     }
 
     private _outputKey(k:string, opts?:Nullable<TSParserOptions>):any {
-        return this._normalizesKeys ? this._normalizedKey(k, opts) : this._keysParser.rawEncode(k, opts) ;
+        // without _normalizesKeys, the keys are kept as they are given
+        return this._normalizesKeys ? this._normalizedKey(k, opts) : this._keysParser.rawEncode(k, opts, false) ;
     }
 
     public rawInterpret(value:any, opts?:Nullable<TSParserOptions>):any {
@@ -616,7 +619,7 @@ function _arrayNodeItems(value:any):any[]|null {
 
 /** @internal */
 export function isLeafParserType(s:Nullable<string>) {
-    return $length(s) ? TSLeafParser.isLeafParserType(s!) : false ;
+    return $strlen(s) ? TSLeafParser.isLeafParserType(s!) : false ;
 }
 
 
@@ -655,10 +658,15 @@ export function isLeafParserType(s:Nullable<string>) {
     }
 
 
+// these types keep a given string as it is in encode(): a valid base 64 or hexa string is already the
+// native form of the data, and decoding it only to encode it again would copy the whole data twice
+const __TSRawEncodedLeafTypes:ReadonlySet<string> = new Set(['data', 'hexa']) ;
+
 class TSLeafParser extends TSParser {
     private readonly _manager:TSLeafNodeManager ;
     private readonly _type:TSLeafOptionalNode ;
     private readonly _options:TSDictionary|undefined ;
+    private readonly _encodesNormalized:boolean = false ;
     private _conversion:TSDictionary<number|string>|undefined ;
     private _reverse:Map<string|number, string>|undefined ;
     private _enumeration:Set<string|number>|undefined ;
@@ -695,6 +703,8 @@ class TSLeafParser extends TSParser {
             else { this._setDefaultValue(node, manager) ; }
         }        
         this._type = node._type ;
+        // without a specific transformer, a string or a number is encoded in its normalized form (see rawEncode())
+        this._encodesNormalized = $ok(manager) && !$ok(node._transformer) && !__TSRawEncodedLeafTypes.has(node._type) ;
     }
 
     // a type without enumeration support gives errors (manager.enum used to be called anyway, which did throw)
@@ -816,9 +826,14 @@ class TSLeafParser extends TSParser {
         return r ;
     }
 
-    public rawEncode(value:any, opts?:Nullable<TSParserOptions>):any {
+    public rawEncode(value:any, opts?:Nullable<TSParserOptions>, normalizes:boolean = true):any {
         if (this._conversion && $isstring(value)) {
             value = $value(this._tagValue(value), value) ; 
+        }
+        // a non object value is encoded in the normalized form interpret() gives (eg. 'fra', ' fr ' or 250 give 'FR'
+        // for a country, '12' gives 12 for a number, 'yes' gives true for a boolean). It used to be copied as it was
+        if (normalizes && this._encodesNormalized && $ok(value) && typeof value !== 'object') {
+            value = this._convertIfString(value, this._localOptions(opts)) ;
         }
         if (this._exportAsEnum && $ok(this._reverse)) {
             value = $value(this._reverse!.get(value), value) ;
@@ -911,8 +926,8 @@ function _countryTrans(v:any):any {
 }
 
 // [true strings, false strings]
-const __jsonBooleanStrings:[Set<string>, Set<string>] = [new Set(['true']), new Set(['false'])] ;
-const __booleanStrings:[Set<string>, Set<string>] = [new Set(['true', '1', 'y', 'yes']), new Set(['false', '0', 'n', 'no'])] ;
+const __jsonBooleanStrings:readonly [ReadonlySet<string>, ReadonlySet<string>] = [new Set(['true']), new Set(['false'])] ;
+const __booleanStrings:readonly [ReadonlySet<string>, ReadonlySet<string>] = [new Set(['true', '1', 'y', 'yes']), new Set(['false', '0', 'n', 'no'])] ;
 
 const __asciiString = /^[\x00-\x7F]*$/ ;
 
@@ -950,14 +965,15 @@ function _stringToUrl(s:string, opts?:Nullable<TSParserActionOptions>):TSURL|nul
 
 function _valueToTSURL(v:any, opts?:Nullable<TSParserActionOptions>):TSURL {
     if (v instanceof TSURL) { return v ; }
-    if (!(v instanceof URL)) { TSError.throw('Impossible to convert any object to TSURL')} ;
+    if (!__isURL(v)) { TSError.throw('Impossible to convert any object to TSURL')} ;
     const ret = TSURL.from(v, { refusesParameters:opts?.context === TSParserActionContext.url || !!opts?.options?.refusesParameters , acceptedProtocols:opts?.options?.acceptedProtocols }) ;
     if (!$ok(ret)) { TSError.throw('Impossible to convert URL to TSURL')} ;
     return ret! ;
 }
 
-const _b64regex =    /^[A-Za-z\d+/]+=*$/ ;
-const _b64URLregex = /^[\w-]+=*$/ ;
+// an empty string is a valid (empty) data, as written by stringify() for an empty data (it used to be refused)
+const _b64regex =    /^(?:[A-Za-z\d+/]+=*)?$/ ;
+const _b64URLregex = /^(?:[\w-]+=*)?$/ ;
 
 function _isData(v:any, opts?:Nullable<TSParserActionOptions>):boolean      
 { return $isdataobject(v) || ($isstring(v) && (opts?.context === TSParserActionContext.url ? _b64URLregex : _b64regex).test(v)) ; }
@@ -1071,7 +1087,7 @@ function _serror(opts:Nullable<TSParserOptions>, path:string, error:string):fals
 // into a tree of structures
 // no 'g' flag: with it, test() would keep its lastIndex from one key to the next one
 const IsFieldOrEnumRegex = /^[a-zA-Z][\w-]*$/ ; // \w is [A-Za-z0-9_]
-const InternalFieldsSet = new Set(['_mandatory', '_default', '_keysCase', '_checker', '_transformer', '_natifier', '_acceptsUncheckedItems', '_aliases', '_outputAliases', '_aliasUnsensitive', '_normalizesKeys']) ;
+const InternalFieldsSet:ReadonlySet<string> = new Set(['_mandatory', '_default', '_keysCase', '_checker', '_transformer', '_natifier', '_acceptsUncheckedItems', '_aliases', '_outputAliases', '_aliasUnsensitive', '_normalizesKeys']) ;
 const InternalCasingMap:{[key in TSCase]:(s:string)=>string} = {
     'standard':(s:string)=> s,
     'lowercase':(s:string)=> s.toLowerCase(),
