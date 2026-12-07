@@ -1,5 +1,5 @@
 import { inspect } from "util";  
-import { $browserOS, $hexadump, $inbrowser, $insp, $inspect, $jsonparse, $jsonstrip, $logterm, $mark, $noop, $sleep, $stack, $term, $termclean, $writeterm, TSBrowserOS } from "../src/utils";
+import { $browserOS, $hexadump, $inbrowser, $insp, $inspect, $jsonparse, $jsonstrip, $logterm, $mark, $noop, $pmap, $sleep, $stack, $term, $termclean, $writeterm, TSBrowserOS } from "../src/utils";
 import { TSTest, __unexpectedExceptionText } from '../src/tstester';
 import { $isobject, __browserOSFromGlobals } from "../src/core";
 import { TSDate } from "../src/tsdate";
@@ -10,6 +10,7 @@ import { TSCountry } from "../src/tscountry";
 import { TSCharset } from "../src/tscharset";
 import { $fusion, $issafekey } from "../src/commons";
 import { $env } from "../src/env";
+import { TSError } from "../src/tserrors";
 import { $dictionaryFromMap } from "../src/mapset";
 import { TSParser } from "../src/tsparser";
 import { TSQualifier } from "../src/tsqualifier";
@@ -211,6 +212,73 @@ export const utilsGroups =TSTest.group("Other utils functions", async (group) =>
         t.expect0(end-start).gte(0.145) ;
         t.expect1(end-start).lte(0.5) ;
     });
+
+    group.unary("$pmap() order and concurrency", async (t) => {
+        const items = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] ;
+        let n = 0 ;
+        for (const concurrency of [1, 3, Infinity]) {
+            let pending = 0, max = 0 ;
+            const res = await $pmap(items, async (x, i) => {
+                max = Math.max(max, ++pending) ;
+                await $sleep(1 + Math.floor(Math.random() * 4)) ;
+                pending-- ;
+                return x * 10 + i ;
+            }, { concurrency:concurrency }) ;
+            t.expect(res, `res-${n}`).is([0, 11, 22, 33, 44, 55, 66, 77, 88, 99]) ;
+            t.expect(max, `max-${n++}`).is(Math.min(concurrency, items.length)) ;
+        }
+    }) ;
+
+    group.unary("$pmap() inputs, sync values and invalid concurrency", async (t) => {
+        t.expect0(await $pmap(null, x => x)).is([]) ;
+        t.expect1(await $pmap([], x => x, { concurrency:null })).is([]) ;
+        t.expect2(await $pmap(new Set(['a', 'b']), (x, i) => x + i, { concurrency:1 })).is(['a0', 'b1']) ;
+        let pulled = 0 ;
+        function *gen() { for (let i = 0 ; i < 5 ; i++) { pulled++ ; yield i ; } }
+        t.expect3(await $pmap(gen(), x => x * 2, { concurrency:2 })).is([0, 2, 4, 6, 8]) ;
+        t.expect4(pulled).is(5) ;
+        // a synchronous throw stops everything at once : item 2 is never pulled
+        pulled = 0 ;
+        await t.expect5(() => $pmap(gen(), x => { if (x === 1) { throw new Error('sync') ; } return x ; })).rejects('sync') ;
+        t.expect6(pulled).is(2) ;
+        let calls = 0 ;
+        for (const concurrency of [0, -1, 1.5, NaN]) {
+            await t.expect7(() => $pmap([1], () => calls++, { concurrency:concurrency })).rejects(e => e instanceof TSError && e.message === '$pmap(): concurrency must be an integer >= 1 or Infinity') ;
+        }
+        t.expect8(calls).is(0) ;
+    }) ;
+
+    group.unary("$pmap() fails fast", async (t) => {
+        const unhandled:any[] = [] ;
+        const onUnhandled = (e:any) => { unhandled.push(e) ; } ;
+        const proc = (globalThis as any).process ;
+        const nodeLike = typeof proc?.on === 'function' ;
+        const browserLike = !nodeLike && typeof (globalThis as any).addEventListener === 'function' ;
+        if (nodeLike) { proc.on('unhandledRejection', onUnhandled) ; }
+        else if (browserLike) { (globalThis as any).addEventListener('unhandledrejection', onUnhandled) ; }
+
+        let pulled = 0 ;
+        function *gen() { for (let i = 0 ; i < 10 ; i++) { pulled++ ; yield i ; } }
+        const started:number[] = [] ;
+        let rejectLate:(e:any) => void = () => {} ;
+        const late = new Promise<number>((_, rej) => { rejectLate = rej ; }) ;
+        // 0 rejects after the failure, 1 succeeds, 2 rejects first
+        await t.expect0(() => $pmap(gen(), async x => {
+            started.push(x) ;
+            if (x === 0) { return late ; }
+            await $sleep(1) ;
+            if (x === 2) { throw new Error('boom2') ; }
+            return x ;
+        }, { concurrency:2 })).rejects('boom2') ;
+        rejectLate(new Error('late')) ;
+        await $sleep(10) ;
+        t.expect1(started).is([0, 1, 2]) ;
+        t.expect2(pulled).is(3) ;
+        t.expect3(unhandled.length).is(0) ;
+
+        if (nodeLike) { proc.off('unhandledRejection', onUnhandled) ; }
+        else if (browserLike) { (globalThis as any).removeEventListener('unhandledrejection', onUnhandled) ; }
+    }) ;
 
     group.unary("$term() && $termclean() functions()", async (t) => {
         if ($inbrowser()) {

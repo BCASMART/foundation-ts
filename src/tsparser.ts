@@ -1,8 +1,8 @@
 import { INT16_MIN, INT16_MAX, INT32_MAX, INT32_MIN, Nullable, UINT32_MAX, UINT16_MAX, INT8_MIN, INT8_MAX, UINT8_MAX, UINT_MAX, TSDictionary, INT_MIN, INT_MAX, TSCountrySet, TSCurrencySet, TSLanguageSet, TSContinentSet, language, continent, currency, country } from "./types";
 import { $UUID, $email, $int, $isdataobject, $isemail, $isphonenumber, $isurl, $isuuid, $keys, $objectcount, $string, $unsigned, $isipaddress, $isipv4, $isipv6 } from "./commons";
 import { $count, $defined, $ftrim, $isarray, $isbool, $isfunction, $isint, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $ok, $strlen, $value, __isURL } from "./core";
-import { $bufferFromHexaString, $decodeBase64, $decodeBase64URL, $encodeBase64, $encodeBase64URL, $encodeHexa } from "./data";
-import { $ascii } from "./strings";
+import { $bufferFromHexaString, $decodeBase64, $decodeBase64URL, $encodeBase64, $encodeBase64URL, $encodeHexa, __base64InvalidIndex } from "./data";
+import { $ascii, $camelCase, $kebabCase, $pascalCase, $snakeCase } from "./strings";
 
 import { TSCharset } from "./tscharset";
 import { TSColor, TSColorSpace } from "./tscolor";
@@ -127,11 +127,14 @@ export type TSExtendedArrayNode = {
 
 export type TSArrayNode = [TSNode, number?, number?] ; // min and max
 
-// QUESTION: add camelcase, snakecase, pascalcase, kebabcase, ... ?
 export enum TSCase {
     standard = 'standard',
     lowercase = 'lowercase',
-    uppercase = 'uppercase'
+    uppercase = 'uppercase',
+    camelcase = 'camelcase',
+    snakecase = 'snakecase',
+    kebabcase = 'kebabcase',
+    pascalcase = 'pascalcase'
 }
 
 export type TSObjectNode = { [key: string]: TSNode } | {
@@ -151,9 +154,37 @@ export type TSObjectNode = { [key: string]: TSNode } | {
 
 export type TSNode = TSLeafNode | TSObjectNode | TSArrayNode | TSExtendedArrayNode ;
 
+/**
+ * @internal
+ * the internal definition of a parser, used to document it (see $jsonSchema() in tsopenapi.ts)
+ */
+export interface TSParserDescription {
+    kind:'leaf' | 'object' | 'dictionary' | 'array' ;
+    type:TSParserNodeType ;
+    mandatory:boolean ;
+    specific:boolean ;                                  // has a specific checker or transformer
+    enumeration?:Array<string|number> ;                 // leaves
+    conversion?:TSDictionary<string|number> ;
+    exportsAsEnum?:boolean ;
+    defaultValue?:any ;
+    options?:TSDictionary ;
+    min?:number ;                                       // arrays
+    max?:number ;
+    items?:TSParser ;
+    properties?:TSDictionary<TSParser> ;                // objects
+    acceptsUncheckedItems?:boolean ;
+    keysCase?:TSCase ;
+    aliases?:Map<string, string> ;
+    outputAliases?:Map<string, string> ;
+    keys?:TSParser ;                                    // dictionaries
+    values?:TSParser ;
+    normalizesKeys?:boolean ;
+}
+
 export abstract class TSParser {
     public readonly errors:string[] = [] ;
     public readonly mandatory:boolean ;
+    protected _specific:boolean ;
     protected _check:TSParserChecker = (_:any) => true ;
     protected _transform:TSParserTransformer = (v:any) => v ;
     protected _natify?:TSParserNatifier = undefined ;
@@ -209,6 +240,10 @@ export abstract class TSParser {
     // (only objects and dictionaries parsers have items parsers)
     public itemParserForKey(_key:string):TSParser|undefined { return undefined ; }
 
+    /** @internal */
+    public __description():TSParserDescription 
+    { return { kind:'leaf', type:this.nodeType(), mandatory:this.mandatory, specific:this._specific } ; }
+
     protected _validate(value:any, path:string, opts?:Nullable<TSParserOptions>):boolean { 
         if (this.mandatory && !$ok(value)) {
             return _serror(opts, path, 'is mandatory') ;
@@ -218,6 +253,7 @@ export abstract class TSParser {
 
     protected constructor(mandatory:boolean, checker:Nullable<(v:any)=>boolean>, transformer:Nullable<(v:any)=>any>, natifier:Nullable<(v:any)=>TSNativeValue>) { 
         this.mandatory = mandatory ; 
+        this._specific = $isfunction(checker) || $isfunction(transformer) ;
         if ($isfunction(checker)) { this._check = checker! ; }
         if ($isfunction(transformer)) { this._transform = transformer! ; }
         if ($isfunction(natifier)) { this._natify = natifier! ; }
@@ -252,6 +288,11 @@ class TSDictionaryParser extends TSParser {
 
     public nodeType():TSParserNodeType { return 'object' ; }
     public override itemParserForKey(_key:string):TSParser|undefined { return this._valuesParser ; }
+
+    /** @internal */
+    public override __description():TSParserDescription { return { 
+        ...super.__description(), kind:'dictionary', keys:this._keysParser, values:this._valuesParser, normalizesKeys:this._normalizesKeys 
+    } ; }
 
     public toJSON():object { return {
         _type: 'dictionary',
@@ -381,6 +422,12 @@ class TSObjectParser extends TSParser {
     public nodeType():TSParserNodeType { return 'object' ; }
 
     public override itemParserForKey(key:string):TSParser|undefined { return this._itemsParsers[this._resolvedKey(key)] ; }
+
+    /** @internal */
+    public override __description():TSParserDescription { return { 
+        ...super.__description(), kind:'object', properties:{ ...this._itemsParsers }, acceptsUncheckedItems:this._acceptsUncheckedItems,
+        keysCase:this._keysCase, aliases:new Map(this._aliases), outputAliases:new Map(this._outputAliases)
+    } ; }
 
     // an item key is resolved with the aliases first, then with the keys case
     private _resolvedKey(key:string):string {
@@ -556,6 +603,11 @@ class TSArrayParser extends TSParser {
 
     public nodeType():TSParserNodeType { return 'array' ; }
 
+    /** @internal */
+    public override __description():TSParserDescription { return { 
+        ...super.__description(), kind:'array', min:this._min, max:this._max < UINT_MAX ? this._max : undefined, items:this._itemsParser 
+    } ; }
+
     public toJSON():object { return {
         _type: 'array',
         _mandatory:this.mandatory,
@@ -684,6 +736,7 @@ class TSLeafParser extends TSParser {
         const mandatory = !!node._mandatory ;
 
         super(mandatory, node._checker, transformer, natifier) ;
+        this._specific = $isfunction(node._checker) || $isfunction(node._transformer) ; // the transformer of the type is not specific
 
         if (!$ok(manager)) { 
             this.errors.push(`Invalid parser type '${node._type}'`) ;
@@ -766,6 +819,14 @@ class TSLeafParser extends TSParser {
 
     public nodeType():TSParserNodeType { return this._type ; }
     public includedDefaultValue():any { return this._defaultValue ; }
+
+    /** @internal */
+    public override __description():TSParserDescription { return { 
+        ...super.__description(), 
+        enumeration:$ok(this._enumeration) ? Array.from(this._enumeration) : undefined,
+        conversion:$ok(this._conversion) ? { ...this._conversion } : undefined,
+        exportsAsEnum:this._exportAsEnum, defaultValue:this._defaultValue, options:this._options
+    } ; }
 
     public toJSON():object { return {
         _type: this._type,
@@ -976,7 +1037,7 @@ const _b64regex =    /^(?:[A-Za-z\d+/]+=*)?$/ ;
 const _b64URLregex = /^(?:[\w-]+=*)?$/ ;
 
 function _isData(v:any, opts?:Nullable<TSParserActionOptions>):boolean      
-{ return $isdataobject(v) || ($isstring(v) && (opts?.context === TSParserActionContext.url ? _b64URLregex : _b64regex).test(v)) ; }
+{ return $isdataobject(v) || ($isstring(v) && (opts?.context === TSParserActionContext.url ? _b64URLregex : _b64regex).test(v) && __base64InvalidIndex(v, 0, v.length) < 0) ; } // decodable (eg. right padding)
 
 function _encodeb64(v:any, opts?:Nullable<TSParserActionOptions>)
 { return opts?.context === TSParserActionContext.url  ? $encodeBase64URL(v) : $encodeBase64(v) ; }
@@ -1091,7 +1152,11 @@ const InternalFieldsSet:ReadonlySet<string> = new Set(['_mandatory', '_default',
 const InternalCasingMap:{[key in TSCase]:(s:string)=>string} = {
     'standard':(s:string)=> s,
     'lowercase':(s:string)=> s.toLowerCase(),
-    'uppercase':(s:string)=> s.toUpperCase()
+    'uppercase':(s:string)=> s.toUpperCase(),
+    'camelcase':$camelCase,
+    'snakecase':$snakeCase,
+    'kebabcase':$kebabCase,
+    'pascalcase':$pascalCase
 } ;
 
 function _structureConstruction(node:TSNode, errors:Nullable<string[]>):TSParser|null {

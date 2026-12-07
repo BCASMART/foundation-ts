@@ -5,6 +5,7 @@ import { TSData } from "./tsdata";
 import { TSError } from "./tserrors";
 import { Bytes, Nullable, TSDataLike, uint32, uint8 } from "./types";
 import { __checkBytes, __checkedByte } from "./bytescheck";
+import { __hex2, FoundationHexaBytesLower, FoundationHexaBytesUpper } from "./string_tables";
 import { $declareMethods } from "./object";
 
 export interface DataInterval {
@@ -16,12 +17,17 @@ export interface DataConversionOptions extends DataInterval {
 }
 
 // ===================== conversions to Buffer ==============================
+// The hexadecimal texts hold an even number of hexadecimal digits, in either case and nothing else (no '0x',
+// no white space between the digits). The white spaces (space, tab, CR and LF, like in base64) at the start
+// and at the end of the text are ignored: a text of white spaces only gives no byte, like ''.
+// $bufferFromHexaString(), $uint8ArrayFromHexaString() and $arrayBufferFromHexaString() return null for an
+// invalid text, $decodeHexa() throws a TSError
 export function $bufferFromHexaString(source:Nullable<string>): Nullable<Buffer>
-{ return _foundationFromHex(source, Buffer.alloc) as Nullable<Buffer>; }
+{ return _bufferFromHex(source) ; }
 
 export function $decodeHexa(source:string):Buffer
 { 
-    const ret = _foundationFromHex(source, Buffer.alloc) as Nullable<Buffer>;
+    const ret = _bufferFromHex(source) ;
     if ($ok(ret)) { return ret ; }
     TSError.throw("$decodeHexa() function cannot decode given buffer") ;
 }
@@ -258,8 +264,7 @@ const _nativeBuffer = typeof Buffer !== 'undefined'
                    && typeof Buffer.isEncoding === 'function'
                    && Buffer.isEncoding('base64url') ;
 
-// char code -> sextet value ; both the '+/' and the '-_' alphabets resolve, and
-// everything else (whitespace, '=' padding, junk) maps to -1 and is skipped.
+// char code -> sextet value ; both the '+/' and the '-_' alphabets resolve, everything else maps to -1
 const _base64Sextets: Int8Array = (() => {
     const t = new Int8Array(256).fill(-1) ;
     for (let i = 0 ; i < 64 ; i++) { t[base64KeyStr.codePointAt(i)!] = i ; }
@@ -267,34 +272,100 @@ const _base64Sextets: Int8Array = (() => {
     return t ;
 })() ;
 
-export function $decodeBase64(input: string): Uint8Array    { return _decodeBase64(input) ; }
-export function $decodeBase64URL(input: string): Uint8Array { return _decodeBase64(input) ; }
+// The texts decoded by $decodeBase64(), $decodeBase64URL() and the 'base64' / 'base64url' charsets, the
+// same in Node (native codec) and in the browsers or QuickJS (pure JS decoder):
+//   - the characters of both alphabets ('+/' and '-_'), even mixed in a text,
+//   - ASCII spaces, tabs and line breaks (eg. MIME lines) anywhere,
+//   - no '=' padding, or the right one at the end (the text then has a multiple of 4 characters).
+// Any other character (eg. '!', '%', a non ASCII one, an '=' inside the text), a wrong padding or a single
+// last character (6 bits cannot give a byte) throws a TSError. __base64InvalidIndex() is the reference check
+export function $decodeBase64(input: string): Uint8Array    { return _decodeBase64('$decodeBase64()', input) ; }
+export function $decodeBase64URL(input: string): Uint8Array { return _decodeBase64('$decodeBase64URL()', input) ; }
 
-function _decodeBase64(input: string): Uint8Array {
+function _decodeBase64(fn: string, input: string): Uint8Array {
     if (!input.length) { return new Uint8Array(0) ; }
-    if (_nativeBuffer) {
-        // 'base64' mode is lenient : accepts both alphabets, skips whitespace and
-        // stray padding. Wrapped so the result is a plain Uint8Array, not a
-        // pooled Buffer view.
-        return new Uint8Array(Buffer.from(input, 'base64')) ;
-    }
-    return __pureDecodeBase64(input) ;
+    // wrapped so the result is a plain Uint8Array, not a pooled Buffer view
+    return _nativeBase64(input) ? new Uint8Array(_nativeDecodeBase64(fn, input, 0)) : _pureDecodeBase64(fn, input, 0) ;
+}
+
+// the pure JS decoder is faster on a short text (no Buffer to create and copy)
+function _nativeBase64(input: string): boolean { return _nativeBuffer && input.length >= 64 ; }
+
+/** @internal — base64 (or base64url) decoding for the library functions (a Buffer under Node): an invalid
+ * text throws a TSError reported under the name fn, with its index in input shifted by offset */
+export function __decodeBase64(fn: string, input: string, offset: number): Uint8Array
+{ return _nativeBase64(input) ? _nativeDecodeBase64(fn, input, offset) : _pureDecodeBase64(fn, input, offset) ; }
+
+/** @internal — $decodeBase64() giving null instead of a TSError for an invalid text */
+export function __decodeBase64OrNull(input: string): Uint8Array | null {
+    try { return _decodeBase64('', input) ; }
+    catch { return null ; }
+}
+
+// Both decoders skip a character out of the alphabets (Buffer also stops at an '=' and truncates a non
+// latin1 character to its low byte), so each skipped character removes at least one byte: a text with
+// the length of bytes expected from its size (and only latin1 characters for Buffer) is valid. Otherwise
+// the reference check tells (spaces are allowed) and throws
+const _nonLatin1Regex = /[\u0100-\uFFFF]/ ; // immediate on a one-byte string
+
+function _nativeDecodeBase64(fn: string, input: string, offset: number): Buffer {
+    const b = Buffer.from(input, 'base64') ;
+    if (b.length !== _base64ByteLength(input) || _nonLatin1Regex.test(input)) { _checkBase64(fn, input, offset) ; }
+    return b ;
 }
 
 /** @internal — the pure-JS decoder used when no native base64 codec is available */
-export function __pureDecodeBase64(input: string): Uint8Array {
+export function __pureDecodeBase64(input: string): Uint8Array { return _pureDecodeBase64('$decodeBase64()', input, 0) ; }
+
+function _pureDecodeBase64(fn: string, input: string, offset: number): Uint8Array {
     const n = input.length ;
     const out = new Uint8Array((n * 3) >> 2) ; // upper bound on the byte count
-    let acc = 0, bits = 0, size = 0 ;
+    let acc = 0, bits = 0, size = 0, skipped = 0 ;
     for (let i = 0 ; i < n ; i++) {
         const cc = input.codePointAt(i)! ;
         const v = cc < 256 ? _base64Sextets[cc] : -1 ;
-        if (v < 0) { continue ; } // whitespace / '=' / invalid
+        if (v < 0) { skipped++ ; continue ; } // checked below
         acc = (acc << 6) | v ;
         bits += 6 ;
         if (bits >= 8) { bits -= 8 ; out[size++] = (acc >>> bits) & 0xff ; }
     }
+    // with no skipped character, only a single last character is invalid
+    if (skipped > 0 ? size !== _base64ByteLength(input) : n % 4 === 1) { _checkBase64(fn, input, offset) ; }
     return size === out.length ? out : out.subarray(0, size) ;
+}
+
+// the number of bytes of a valid text without spaces of this length, -1 if there is none
+function _base64ByteLength(input: string): number {
+    const n = input.length ;
+    let padding = 0 ;
+    while (padding < 2 && padding < n && input.codePointAt(n - 1 - padding) === 0x3D /* = */) { padding++ ; }
+    const significant = n - padding ;
+    return significant % 4 === 1 || (padding > 0 && n % 4 !== 0) ? -1 : (significant * 3) >> 2 ;
+}
+
+/** @internal — index of the first character which makes source[start..end[ an invalid base64 (or base64url)
+ * text, or -1. The accepted texts are described above $decodeBase64() */
+export function __base64InvalidIndex(source: string, start: number, end: number): number {
+    let significant = 0, padding = 0, last = -1 ;
+    for (let i = start ; i < end ; i++) {
+        const c = source.codePointAt(i)! ;
+        if (c === 0x20 || c === 0x0A || c === 0x0D || c === 0x09) { continue ; }
+        if (c === 0x3D /* = */) { padding++ ; }
+        else if (padding > 0 || c > 0x7F || _base64Sextets[c] < 0) { return i ; } // nothing but '=' after the padding
+        else { significant++ ; }
+        if (padding > 2) { return i ; }
+        last = i ;
+    }
+    const valid = significant % 4 !== 1 && (padding === 0 || (significant + padding) % 4 === 0) ;
+    return valid ? -1 : last ;
+}
+
+function _checkBase64(fn: string, input: string, offset: number): void {
+    const i = __base64InvalidIndex(input, 0, input.length) ;
+    if (i < 0) { return ; }
+    const c = input.codePointAt(i)! ;
+    const kind = c === 0x3D || (c < 0x80 && _base64Sextets[c] >= 0) ? 'misplaced' : 'invalid' ; // a wrong padding or length
+    TSError.throw(`${fn}: ${kind} base64 character '${String.fromCodePoint(c)}' at index ${i + offset}`, { index:i + offset }) ;
 }
 
 export function $encodeBase64(source: TSDataLike | string, encoding?:Nullable<EncodingOrCharset>): string
@@ -337,38 +408,84 @@ export function __pureEncodeBase64(input: Uint8Array, url: boolean): string {
 }
 
 
-const FoundationHexaChars = '0123456789ABCDEF' ;
-const FoundationHexaLowerChars = '0123456789abcdef' ;
 const FoundationHexaStringRegex = /^[0-9a-fA-F]*$/ ;
 function _Uint8ArrayAlloc(n:number) { return new Uint8Array(n) ; }
-
-// byte -> 2 hex chars, precomputed once for both cases (used by the non-Buffer path)
-const _hexBytesUpper:string[] = new Array(256) ;
-const _hexBytesLower:string[] = new Array(256) ;
-for (let i = 0 ; i < 256 ; i++) {
-    _hexBytesUpper[i] = FoundationHexaChars[i >> 4]      + FoundationHexaChars[i & 0xF] ;
-    _hexBytesLower[i] = FoundationHexaLowerChars[i >> 4] + FoundationHexaLowerChars[i & 0xF] ;
-}
 
 function _foundationFromHex(source:Nullable<string>, allocate:(n:number)=>Uint8Array, systemFunction?:(s:string)=>Uint8Array): Nullable<Uint8Array>
 {
     if (!$defined(source)) { return undefined ; }
     if (typeof source !== 'string') { return null ; }
-    const slen = source.length ;
-    if (!slen) { return allocate(0) ; }
-    if (slen % 2 !== 0 || !FoundationHexaStringRegex.test(source!)) { return null ; }
+    if (!systemFunction) { return __hexaToBytes(source, 0, source.length, allocate) ; }
+    const start = __hexaFirst(source, 0, source.length), end = __hexaLast(source, start, source.length) ;
+    if (start === end) { return allocate(0) ; }
+    const s = start === 0 && end === source.length ? source : source.slice(start, end) ; // no copy without white space
+    if (s.length % 2 !== 0 || !FoundationHexaStringRegex.test(s)) { return null ; }
+    try { return systemFunction(s) ; }
+    catch { return null ; }
+}
 
-    if (systemFunction) {
-        try { return systemFunction(source!) ; }
-        catch { return null ; }
+// the white spaces ignored at the start and at the end of an hexadecimal text (the ones of base64)
+function _isHexaBlank(c:number):boolean { return c === 0x20 || c === 0x0A || c === 0x0D || c === 0x09 ; }
+
+/** @internal — the start of source[start..end[ without its leading white spaces */
+export function __hexaFirst(source:string, start:number, end:number):number {
+    while (start < end && _isHexaBlank(source.codePointAt(start)!)) { start++ ; }
+    return start ;
+}
+
+/** @internal — the end of source[start..end[ without its trailing white spaces */
+export function __hexaLast(source:string, start:number, end:number):number {
+    while (end > start && _isHexaBlank(source.codePointAt(end - 1)!)) { end-- ; }
+    return end ;
+}
+
+// hexadecimal digit code -> value, -1 for the other ASCII characters
+const _hexaNibbles: Int8Array = (() => {
+    const t = new Int8Array(128).fill(-1) ;
+    for (let i = 0 ; i < 10 ; i++) { t[0x30 + i] = i ; }
+    for (let i = 0 ; i < 6 ; i++) { t[0x41 + i] = 10 + i ; t[0x61 + i] = 10 + i ; }
+    return t ;
+})() ;
+
+function _bufferFromHex(source:Nullable<string>): Nullable<Buffer> {
+    if (!$defined(source)) { return undefined ; }
+    return typeof source === 'string' ? __hexaToBuffer(source, 0, source.length) : null ;
+}
+
+/** @internal — __hexaToBytes() giving a Buffer. From 128 digits, the native codec of Node is about three
+ * times faster: it stops at the first invalid character and reads a non latin1 one as its low byte, so
+ * a text is valid if it gives all its bytes and holds only latin1 characters */
+export function __hexaToBuffer(source:string, sourceStart:number, sourceEnd:number): Buffer | null {
+    const start = __hexaFirst(source, sourceStart, sourceEnd), end = __hexaLast(source, start, sourceEnd) ;
+    const len = end - start ;
+    if (!_nativeBuffer || len < 128) { return _hexaDigitsToBytes(source, start, end, Buffer.alloc) as Buffer | null ; }
+    if (len % 2 !== 0) { return null ; }
+    const s = start === 0 && end === source.length ? source : source.slice(start, end) ;
+    const b = Buffer.from(s, 'hex') ;
+    return b.length * 2 === len && !_nonLatin1Regex.test(s) ? b : null ;
+}
+
+/** @internal — the bytes of the hexadecimal text source[start..end[ (see $bufferFromHexaString(): its white
+ * spaces at the start and at the end are ignored) written in allocate(), or null */
+export function __hexaToBytes(source:string, sourceStart:number, sourceEnd:number, allocate:(n:number)=>Uint8Array): Uint8Array | null {
+    const start = __hexaFirst(source, sourceStart, sourceEnd) ;
+    return _hexaDigitsToBytes(source, start, __hexaLast(source, start, sourceEnd), allocate) ;
+}
+
+// the bytes of source[start..end[, which must be an even number of hexadecimal digits and nothing else,
+// written in allocate(), or null. The pure JS decoder (browsers, QuickJS, short texts), much faster than
+// a validation followed by Buffer
+function _hexaDigitsToBytes(source:string, start:number, end:number, allocate:(n:number)=>Uint8Array): Uint8Array | null {
+    if ((end - start) % 2 !== 0) { return null ; }
+    const bytes = allocate((end - start) >> 1) ;
+    for (let i = start, j = 0 ; i < end ; i += 2) {
+        const hi = source.codePointAt(i)!, lo = source.codePointAt(i + 1)! ;
+        if ((hi | lo) > 0x7F) { return null ; }
+        const v = (_hexaNibbles[hi] << 4) | _hexaNibbles[lo] ; // negative for a non hexadecimal character
+        if (v < 0) { return null ; }
+        bytes[j++] = v ;
     }
-    else {
-        const bytes = allocate(slen/2) ;
-        for (let i = 0, j = 0 ; i < slen ; i += 2) {
-            bytes[j++] = Number.parseInt(source!.slice(i, i+2), 16);
-        }        
-        return bytes;
-    }
+    return bytes ;
 }
 
 export function $encodeHexa(source:TSDataLike, toLowerCase?:boolean):string
@@ -394,7 +511,7 @@ function _encodeBytesToHexa(fn:string, source:Bytes, toLowerCase?:boolean):strin
     }
     const len = $length(source) ;
     if (!len) { return '' ; }
-    const table = toLowerCase ? _hexBytesLower : _hexBytesUpper ;
+    const table = toLowerCase ? FoundationHexaBytesLower : FoundationHexaBytesUpper ;
     const typed = source instanceof Uint8Array ; // only the elements of a plain array need a check
     let s = '' ;
     for (let i = 0 ; i < len ; i++) { s += table[typed ? source[i] : __checkedByte(fn, source, i)] ; }
@@ -494,7 +611,7 @@ declare global {
 $declareMethods(Uint8Array, {
     isGenuineUint8Array(this:Uint8Array): boolean { return this.constructor.name === 'Uint8Array' ; }, 
     leafInspect(this: Uint8Array): string { 
-        return this.constructor.name === 'Uint8Array' ? $dataAspect(this) : '<' + $dataAspect(this, { prefix: '', suffix: '', separator: '', showLength: false, transformFn: (n) => n.toHex2() }) + '>' ; 
+        return this.constructor.name === 'Uint8Array' ? $dataAspect(this) : '<' + $dataAspect(this, { prefix: '', suffix: '', separator: '', showLength: false, transformFn: (n) => __hex2(n) }) + '>' ; 
     },
     base64String(this: Uint8Array): string { return $encodeBase64(this); }, // since Buffer is a subclass of Uint8Array, also available on buffer
     base64URL(this: Uint8Array): string { return $encodeBase64URL(this); }, //idem
@@ -513,7 +630,7 @@ $declareMethods(Uint32Array, {
 $declareMethods(ArrayBuffer, {
     leafInspect(this: any): string {
         const buf = $bufferFromArrayBuffer(this);
-        return 'ArrayBuffer { [Uint8Contents]: <' + $dataAspect(buf, { prefix: '', suffix: '', separator: '', showLength: false, name: '', transformFn: (n) => n.toHex2(true) }) + '>, [byteLength]: ' + buf.length + ' }';
+        return 'ArrayBuffer { [Uint8Contents]: <' + $dataAspect(buf, { prefix: '', suffix: '', separator: '', showLength: false, name: '', transformFn: (n) => __hex2(n, true) }) + '>, [byteLength]: ' + buf.length + ' }';
     },
     base64String(this: any): string { return $encodeBase64(this) ; },
     base64URL(this: any): string { return $encodeBase64URL(this) ; },

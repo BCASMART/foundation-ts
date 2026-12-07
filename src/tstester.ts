@@ -1,5 +1,5 @@
 import { $isdataobject, $isdate, $isemail, $isipaddress, $isipv4, $isipv6, $isphonenumber, $isurl, $isuuid, $keys, $string } from "./commons";
-import { $count, $defined, $isarray, $isbool, $isfunction, $isint, $isiterable, $isnumber, $isobject, $isstring, $isunsigned, $length, $ok, $strlen } from "./core";
+import { $count, $defined, $fpad4, $isarray, $isbool, $isfunction, $isint, $isiterable, $isnumber, $isobject, $isstring, $isunsigned, $length, $ok, $strlen } from "./core";
 import { $compare, $equal, $unorderedEqual } from "./compare";
 import { TSRange } from "./tsrange";
 import { TSRangeSet } from "./tsrangeset";
@@ -85,7 +85,7 @@ export class TSTester {
             let i = 1 ;
             for (let g of this.groups) {
                 await g.prepare() ; // NOSONAR: groups are prepared in order, keep it that way
-                $writeterm(`&e${i.fpad4()} `) ; 
+                $writeterm(`&e${$fpad4(i)} `) ; 
                 g.dumpGroupInfo() ;
                 $logterm('') ;
                 i++ ;

@@ -4,6 +4,7 @@
 import * as commons from "../src/commons";
 import { $bytes, $fpad, $meters, $round, $unit } from "../src/number";
 import { $camelCase, $left, $lines, $normspaces, $right, $snakeCase } from "../src/strings";
+import { FoundationEncodingsAliases } from "../src/string_tables";
 import { TSMaxTimeStamp, TSMinTimeStamp } from "../src/datecore";
 import { $components, $components2date, $datetimeDescription, $duration2String, $durationcomponents, $durationDescription, $isostring2components, $parsedate, $parsedatetime, TSDateForm } from "../src/tsdatecomp";
 import { $dayOfWeekFromTimestamp, $dayOfYear, $hourFromTimestamp, $isleap, $secondFromTimestamp, $timestamp, $weekOfYear, TSDate } from "../src/tsdate";
@@ -23,17 +24,20 @@ import { TSData } from "../src/tsdata";
 import { $bufferFromDataLike, $bytesFromDataLike, $dataAspect, $uint32ArrayFromUint8Array, $uint8ArrayFromDataLike } from "../src/data";
 import { $transliterateCP } from "../src/transliteration";
 import { TSParser } from "../src/tsparser";
-import { $commonInitializationVectorCopy, $password, $random, $setCommonItializationVector } from "../src/crypto";
+import { $commonInitializationVectorCopy, $cryptoProvider, $password, $random, $setCommonItializationVector, $setCryptoProvider } from "../src/crypto";
 import { TSCrypto } from "../src/tscrypto";
 import { $env } from "../src/env";
 import { TSFusionTemplate, TSHTMLTemplate } from "../src/tsfusion";
 import { Ascending, Descending, Same, TIMER_MAX_DELAY, TSUnicity } from "../src/types";
 import { $map } from "../src/array";
 import { $inbrowser, $insp, $logterm, $sleep, $timeout } from "../src/utils";
-import { $createDirectory, $fullWriteBuffer, $isfile, $path, $removeDirectory } from "../src/fs";
+import { $commonstats, $createDirectory, $fullWriteBuffer, $isfile, $path, $removeDirectory } from "../src/fs";
 import { TSCache } from "../src/tscache";
 import { TSRequest } from "../src/tsrequest";
 import { TSColor } from "../src/tscolor";
+import { TSCharset } from "../src/tscharset";
+import { execFileSync } from "child_process"; // NOSONAR: no 'node:' prefix, like the library
+import { join } from "path";                // NOSONAR: idem
 import "../src/date";
 import { $normalizeurl, TSURL } from "../src/tsurl";
 import { AllEdgeValues, CollectionShapes, IntegerBoundaries, NonFiniteNumbers, StringEdges } from "./boundaries";
@@ -636,6 +640,58 @@ export const edgeGroups = [
             t.expect2(() => $datetimeDescription(0, 'date-time', 'en', 0.5)).throws(/time zone offset/) ;
             t.expect3(() => $datetimeDescription(0, 'date-time', 'en', Number.NaN)).throws(/time zone offset/) ;
             t.expect4($datetimeDescription(0, 'date-time', 'en', -64800)).is($datetimeDescription(-64800, 'date-time', 'en')) ;
+        }) ;
+        group.unary("$commonstats() of a missing file returns a fresh object (1.8.15)", async (t) => {
+            if ($inbrowser()) { return ; }
+            const missing = $commonstats('/no/such/path/xyz') ;
+            missing.exists = true ;
+            t.expect0($commonstats('/no/such/path/xyz').exists).false() ;
+            t.expect1($commonstats(null).exists).false() ;
+        }) ;
+        group.unary("shared tables and the crypto provider are frozen (1.8.15)", async (t) => {
+            const tables:any[] = [TSCrypto.TSCRC16ARCTable, TSCrypto.TSCRC32Table, TSCrypto.K256, TSCrypto.K512, TSCrypto.HSHA1, TSCrypto.HSHA224, TSCrypto.HSHA256, TSCrypto.HSHA384, TSCrypto.HSHA512,
+                                  FoundationEncodingsAliases, FoundationEncodingsAliases[0], FoundationEncodingsAliases[0].aliases] ;
+            t.expect0(tables.every(a => Object.isFrozen(a))).true() ;
+            // a modification throws in strict mode or is ignored
+            $setCryptoProvider({}) ;
+            try { ($cryptoProvider() as any).randomUUID = () => 'x' ; } catch { /* strict mode */ }
+            t.expect1(Object.isFrozen($cryptoProvider())).true() ;
+            t.expect2($cryptoProvider()).is({}) ;
+        }) ;
+        group.unary("TSColor hexadecimal CSS output without the Number prototype extensions (1.8.15)", async (t) => {
+            const c = TSColor.fromString('#AbC')! ;
+            t.expect0(c.toString({ shortestCSS:true })).is('#abc') ;
+            t.expect1(c.toString({ shortestCSS:true, uppercase:true })).is('#ABC') ;
+            t.expect2(TSColor.fromString('rgba(10,200,30,0.5)')!.toString({ rgbaCSSLike:true })).is('#0ac81e80') ;
+            t.expect3(TSColor.fromString('rgba(10,200,30,0.5)')!.toString({ rgbaCSSLike:true, uppercase:true })).is('#0AC81E80') ;
+        }) ;
+        group.unary("modules imported alone do not need the prototype extensions of the other modules (1.8.15)", async (t) => {
+            if ($inbrowser()) { return ; }
+            // each compiled module is loaded alone in a fresh node process (index.js would install all the prototype
+            // extensions). The result of the script is written after the last '@@' of its output
+            const alone = (module:string, code:string):[any, string] => {
+                const script = `const m = require(${JSON.stringify(join(__dirname, '../src', module))}) ;
+                                (async () => { ${code} })().then(r => process.stdout.write('@@' + JSON.stringify(r))) ;` ;
+                const out = execFileSync(process.execPath, ['--no-warnings', '-e', script], { encoding:'utf8' }) ;
+                const i = out.lastIndexOf('@@') ;
+                return [JSON.parse(out.slice(i + 2)), out.slice(0, i)] ; // don't replace this by $jsonparse(). Data comes from a script written by the test itself
+            } ;
+            const envSource = 'A=caf\\u00e9\nexport B="${A}!"' ;
+            t.expect0(alone('env', `return m.$env(${JSON.stringify(envSource)}) ;`)[0]).is({ A:'café', B:'café!' }) ;
+            const [uuids] = alone('crypto', 'return [m.$slowuuid(), m.$slowuuid(true)] ;') ;
+            t.expect1(/^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/.test(uuids[0])).true() ;
+            t.expect2(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuids[1])).true() ;
+            t.expect3(alone('tscharset', 'return m.TSCharset.allCharsetNames() ;')[0]).is(TSCharset.allCharsetNames()) ;
+            t.expect4(alone('utils', 'm.$hexadump(Buffer.from("hello")) ; return 0 ;')[1].includes('00000000 68 65 6C 6C 6F 00')).true() ;
+            t.expect5(alone('tsdata', `return [require("util").inspect(m.TSData.fromString("AB")), m.TSData.fromString("AB \\n").removeTraillingNewLines().length,
+                                               m.TSData.fromString("A \\n").removeTraillingSpaces().length, m.TSData.fromString("A\\n ").removeTraillingStrictSpaces().length] ;`)[0]).is(['<TSData 41 42>', 3, 1, 2]) ;
+            t.expect6(alone('tsserver_endpoints', 'try { new m.TSServerEndPoint("/a^b", { GET:async () => {} }) ; return "" ; } catch (e) { return e.message ; }')[0]).is("TSServerEndPoint.constructor(): found forbidden character '\\u005E' in path '/a^b'.") ;
+            t.expect7(alone('tstester', 'const t = new m.TSTester("x") ; t.addGroup("G1", async g => { g.unary("u", async () => {}) ; }) ; await t.dumpGroupsList() ; return 0 ;')[1].includes('0001 ')).true() ;
+            t.expect8(alone('tscolor', 'return [m.TSColor.fromString("#AbC").toString({ shortestCSS:true, uppercase:true }), m.TSColor.fromString("rgba(10,200,30,0.5)").toString({ rgbaCSSLike:true })] ;')[0]).is(['#ABC', '#0ac81e80']) ;
+            t.expect9(alone('data', 'return [Buffer.from([0xab, 1]).leafInspect(), new Uint8Array([0xab, 1]).buffer.leafInspect(), m.$encodeHexa([0xab, 1]), m.$encodeHexa(new Uint8Array([0xab, 1]), true)] ;')[0])
+                .is(['<Buffer AB 01>', 'ArrayBuffer { [Uint8Contents]: <ab 01>, [byteLength]: 2 }', 'AB01', 'ab01']) ;
+            t.expectA(alone('compare', 'const p = () => new Map([[1, "a"]]), q = () => new Set([1, 2]) ; return [m.$equal(p(), p()), m.$compare(p(), p()), m.$equal(q(), q()), m.$compare(q(), q())] ;')[0]).is([true, 0, true, 0]) ;
+            t.expectB(alone('tsfusion', 'return m.TSFusionTemplate.fromString("{{set.length}}/{{map.keysArray}}/{{set#:[{{_index}}:{{self}}]}}/{{map#:{{_index}}:{{key}}={{value}};}}").fusionWithDataContext({ set:new Set([1, 2, 3]), map:new Map([["a", 1], ["b", 2]]) }, {}) ;')[0]).is('3/a,b/[0:1][1:2][2:3]/0:a=1;1:b=2;') ;
         }) ;
     }),
 ] ;

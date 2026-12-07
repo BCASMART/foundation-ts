@@ -1,7 +1,9 @@
 import { $isuuid, $ok } from "../src/commons";
-import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider } from "../src/crypto";
+import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider, SHA3224, SHA3256, SHA3384, SHA3512, $sha3224, $sha3256, $sha3384, $sha3512, $hmac, $slowhmac, $timingSafeEqual } from "../src/crypto";
 import { TSTest } from "../src/tstester";
-import { UUIDv1, UUIDv4 } from "../src/types";
+import { TSDictionary, UUIDv1, UUIDv4 } from "../src/types";
+import { TSData } from "../src/tsdata";
+import { createHash, createHmac } from 'crypto';
 import { TSCrypto } from "../src/tscrypto"
 import { TSCharset } from "../src/tscharset";
 import { TSError } from "../src/tserrors";
@@ -50,6 +52,8 @@ export const cryptoGroups = [
             t.expectL('01234567890123456789@0123456789abcdefghijklmnopqrstuvwxyz-$+*/'.hash()).is('b282e9fca01c44063cc49e5454ced67d446b737babdc47d18cf7014b028dfe2c') ;
             t.expectM('01234567890123456789@0123456789abcdefghijklmnopqrstuvwxyz-$+*/#'.hash()).is('609bb723fc277bf53c3ec01b19773aa2f99659b1016cbb516398d57dee7d31ee') ;
             t.expectN('01234567890123456789@0123456789abcdefghijklmnopqrstuvwxyz-$+*/#%'.hash()).is('07ed8661095f53130abc354cd363568c16e277d83080284e90839b010673f018') ;
+            // ascii cannot write é (1.8.14 hashed the latin1 byte 0xE9)
+            t.expectO(() => $hash('é', SHA256, 'ascii')).throws((e:any) => e instanceof TSError && e.message === `$hash(): character U+00E9 at index 0 cannot be encoded in ascii (use encoding:'utf8' for any text)`) ;
         }) ;
 
         group.unary("$hash(SHA384) function", async(t) => {
@@ -575,6 +579,13 @@ export const cryptoGroups = [
             t.expect2(dec2).is("hello world") ;
         }) ;
 
+        group.unary("$decrypt() ignores the white spaces around an hexadecimal source (1.8.15)", async (t) => {
+            const key = "my32octetskeyforcryptingZPOL1na0" ;
+            const enc = $encrypt("  secret  ", key) as string ;
+            t.expect0($decrypt(' \t' + enc + '\r\n', key)).is("  secret  ") ;                       // the text keeps its own spaces
+            t.expect1($decrypt(enc.slice(0, 40) + ' ' + enc.slice(40), key)).null() ;            // not inside
+            t.expect2($decrypt(' ' + $encrypt("abc", key, { noInitializationVector:true }) + '\n', key, { noInitializationVector:true })).is("abc") ;
+        }) ;
         group.unary("$encrypt() / $decrypt() refuse bad sources and bad keys", async (t) => {
             const key = "my32octetskeyforcryptingZPOL1na0" ;
             const noIV = { noInitializationVector:true } ;
@@ -619,6 +630,24 @@ export const cryptoGroups = [
                 $setCryptoProvider(null) ;
             }
             t.expect1(logged).is(0) ;   // the error used to be written in the console
+        }) ;
+
+        group.unary("native hash failure returns null or falls back without logging", async (t) => {
+            const originalLog = console.log ;
+            let logged = 0 ;
+            const data = Uint8Array.from([0x68, 0x61, 0x73, 0x68, 0x20, 0x6d, 0x65]) ; // "hash me"
+            $setCryptoProvider({ createHash:() => { throw new Error('no such hash') ; } }) ;
+            console.log = () => { logged++ ; } ;
+            try {
+                t.expect0($nativeHash(data, SHA512)).null() ;
+                t.expect1($hash(data, SHA512)).is(createHash('sha512').update(data).digest('hex')) ;   // $slowhash() fallback
+                t.expect2($hash(data, SHA384)).is(createHash('sha384').update(data).digest('hex')) ;
+            }
+            finally {
+                console.log = originalLog ;
+                $setCryptoProvider(null) ;
+            }
+            t.expect3(logged).is(0) ;   // a warning used to be written in the console
         }) ;
     }),
     TSTest.group("$random() bytes pool", async (group) => {
@@ -681,5 +710,342 @@ export const cryptoGroups = [
             t.expectH($sha256([1, 2, 3] as any)).is($sha256(Buffer.from([1, 2, 3]))) ;
             t.expectI($slowhash([1, 2, 3] as any)).is($slowhash(Buffer.from([1, 2, 3]))) ;
         }) ;
+    }),
+    TSTest.group("crypto functions refuse a string character which the encoding cannot write (1.8.15)", async (group) => {
+        const ue = (fn:string, u:string, i:number, cs:string, hint:boolean = true) => (e:any) => e instanceof TSError && e.message === `${fn}: character U+${u} at index ${i} cannot be encoded in ${cs}${hint ? " (use encoding:'utf8' for any text)" : ''}` ;
+        group.unary("hash, hmac and crc of strings", async (t) => {
+            // € and ¬ (U+20AC and U+00AC) used to give the same binary hash
+            t.expect0(() => $hash('€')).throws(ue('$hash()', '20AC', 0, 'latin1')) ;
+            t.expect1(() => 'a€'.hash()).throws(ue('$hash()', '20AC', 1, 'latin1')) ;
+            t.expect2(() => $nativeHash('€')).throws(ue('$nativeHash()', '20AC', 0, 'latin1')) ; // not a silent null
+            t.expect3($hash('€', SHA256, 'utf8')).is($hash(Buffer.from('€', 'utf8'))) ;
+            t.expect4($hash('é')).is('de2e331d891ae267a7009cb45b4e8830f170e0c937288ea2731a1941c7a53b0d') ; // the byte 0xE9, as in 1.8.14
+            t.expect5(() => $hmac('x', 'k€')).throws(ue('$hmac()', '20AC', 1, 'latin1')) ;
+            t.expect6(() => $crc32('😀')).throws(ue('$crc32()', '1F600', 0, 'latin1')) ;
+            t.expect7(() => $hash('a\uD800', SHA256, 'utf8')).throws(ue('$hash()', 'D800', 1, 'utf8', false)) ; // a lone surrogate
+        }) ;
+        group.unary("$encrypt() / $decrypt() texts and string keys", async (t) => {
+            const key = 'k'.repeat(32), badKey = 'k'.repeat(31) + '€' ;
+            const utf8 = { encoding:'utf8' as const } ;
+            const enc = $encrypt('café €', key, utf8) as string ;
+            t.expect0($decrypt(enc, key, utf8)).is('café €') ;
+            t.expect1(() => $encrypt('€', key)).throws(ue('$encrypt()', '20AC', 0, 'latin1')) ;  // binary by default
+            t.expect2(() => $encrypt('text', badKey, utf8)).throws(ue('$encrypt()', '20AC', 31, 'latin1')) ;
+            t.expect3(() => $decrypt(enc, badKey, utf8)).throws(ue('$decrypt()', '20AC', 31, 'latin1')) ;
+            t.expect4($decrypt(enc, key, { encoding:'ascii' })).null() ;   // the decrypted bytes are not an ASCII text
+            const bytes = Uint8Array.from([0x41, 0xC3, 0x28]) ;            // not an UTF-8 text
+            const encb = $encrypt(bytes, key) as string ;
+            t.expect5($decrypt(encb, key, utf8)).null() ;
+            t.expect6($decrypt(encb, key)).is(String.fromCharCode(0x41, 0xC3, 0x28)) ;
+            t.expect7($decrypt(encb, key, { ...utf8, dataOutput:true })).is(new TSData(bytes)) ;
+        }) ;
+    }),
+    TSTest.group("SHA-3 hash functions", async (group) => {
+        // [empty message, 'abc', 200 bytes 0xA3 (1600 bits)] : FIPS 202 / NIST examples
+        const vectors:TSDictionary<string[]> = {
+            SHA3224: [
+                '6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7',
+                'e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf',
+                '9376816aba503f72f96ce7eb65ac095deee3be4bf9bbc2a1cb7e11e0'
+            ],
+            SHA3256: [
+                'a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a',
+                '3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532',
+                '79f38adec5c20307a98ef76e8324afbfd46cfd81b22e3973c65fa1bd9de31787'
+            ],
+            SHA3384: [
+                '0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004',
+                'ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25',
+                '1881de2ca7e41ef95dc4732b8f5f002b189cc1e42b74168ed1732649ce1dbcdd76197a31fd55ee989f2d7050dd473e8f'
+            ],
+            SHA3512: [
+                'a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26',
+                'b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0',
+                'e76dfad22084a8b1467fcf2ffa58361bec7628edf5f3fdc0e4805dc48caeeca81b7c13c30adf52a3659584739a2df46be589c51ca1a4a8416df6545a1ce8ba00'
+            ]
+        } ;
+        // SHA3-256 of the concatenated hexa digests of the lengths 0 to 300 (see below), computed with node createHash()
+        const digestsOfDigests:TSDictionary<string> = {
+            SHA3224: '1f2136a7fa209bcf3afa19f351a219c002d57e5f1b4e2fc389beec2752b5965d',
+            SHA3256: 'dbe859164b52d7217a90c3a6407d53e2a20763b2cb8f76a0a9d7691df4e99697',
+            SHA3384: 'cde8bf86c7c4d11a1e271853b26038400ef5a78d96e3385688e2fb3b09d68eb7',
+            SHA3512: '71929251bc7eb51b193bf8bf8128fa87a692c252748e9844f0213b0a47886cbd'
+        } ;
+
+        group.unary("FIPS 202 vectors: empty message, 'abc', 200 x 0xA3", async (t) => {
+            const abc = Buffer.from('abc') ;
+            const a3 = new Uint8Array(200).fill(0xa3) ;
+            for (const h of __sha3) {
+                const v = vectors[h.method] ;
+                t.expect([h.str(null), h.str(abc), h.str(a3)], `s${h.bits}`).is(v) ;
+                t.expect([_hex(h.data(new Uint8Array(0))), _hex(h.data(abc)), _hex(h.data(a3))], `d${h.bits}`).is(v) ;
+            }
+        }) ;
+
+        group.unary("lengths 0 to 300 at byte offsets 0 to 7 (all block boundaries)", async (t) => {
+            const m = new Uint8Array(308) ;
+            for (let i = 0 ; i < m.length ; i++) { m[i] = (i * 167 + 13) & 255 ; }
+            for (const h of __sha3) {
+                let all = '' ;
+                for (let len = 0 ; len <= 300 ; len++) { all += h.str(m.subarray(len % 8, len % 8 + len)) ; }
+                t.expect(TSCrypto.sha3256String(Buffer.from(all, 'latin1')), `l${h.bits}`).is(digestsOfDigests[h.method]) ;
+            }
+        }) ;
+
+        group.unary("same digests as node createHash() on random unaligned data of lengths 0 to 300", async (t) => {
+            if (!$ok(_nodeSHA3(256, new Uint8Array(0)))) { return ; } // the crypto polyfill of the browser bundles has no SHA-3
+            const big = new Uint8Array(320) ;
+            big.set($randomBytes(320)) ;
+            for (const h of __sha3) {
+                const failures:number[] = [] ;
+                for (let len = 0 ; len <= 300 ; len++) {
+                    const d = big.subarray(1 + len % 7, 1 + len % 7 + len) ; // byteOffset 1 to 7
+                    const n = _nodeSHA3(h.bits, d) ;
+                    if (h.str(d) !== n || _hex(h.data(d)) !== n || h.fn(d) !== n) { failures.push(len) ; }
+                }
+                t.expect(failures, `n${h.bits}`).is([]) ;
+            }
+        }) ;
+
+        group.unary("$hash(), $slowhash(), $sha3xxx() and the prototype methods", async (t) => {
+            const u = Buffer.from(text) ;
+            for (const h of __sha3) {
+                const s = h.str(u) ;
+                const results = [
+                    $hash(text, h.method), $hash(u, h.method), $slowhash(text, { method:h.method }), h.fn(u), _hex(h.fn(u, true)),
+                    _hex($slowhash(u, { method:h.method, dataOutput:true }))
+                ] ;
+                t.expect(results, `h${h.bits}`).is(new Array(results.length).fill(s)) ;
+            }
+            const s256 = TSCrypto.sha3256String(u) ;
+            const ab = new Uint8Array(u).buffer ;
+            const td = new TSData(u) ;
+            const protos = [
+                text.hash(SHA3256), u.hash(SHA3256), new Uint8Array(u).hash(SHA3256), ab.hash(SHA3256), td.hash(SHA3256),
+                text.slowhash({ method:SHA3256 }), ab.slowhash({ method:SHA3256 }), td.slowhash({ method:SHA3256 })
+            ] ;
+            t.expect0(protos).is(new Array(protos.length).fill(s256)) ;
+        }) ;
+
+        group.unary("a crypto provider receives the node SHA-3 algorithm names", async (t) => {
+            const seen:string[] = [] ;
+            $setCryptoProvider({ createHash:(algo) => {
+                seen.push(algo) ;
+                return { update() {}, digest() { return "beef" ; } } ;
+            }}) ;
+            try {
+                for (const h of __sha3) { $nativeHash('x', h.method) ; }
+                t.expect0(seen).is(['sha3-224', 'sha3-256', 'sha3-384', 'sha3-512']) ;
+            }
+            finally { $setCryptoProvider(null) ; }
+        }) ;
+    }),
+    TSTest.group("HMAC and constant time comparison", async (group) => {
+        group.unary("RFC 2202 (HMAC-SHA1), RFC 4231 (HMAC-SHA2) and HMAC-SHA3 vectors", async (t) => {
+            for (const method of __hmacMethods) {
+                const cases = method === SHA1 ? __rfc2202Cases : __rfc4231Cases ;
+                const expected = __hmacVectors[method] ;
+                t.expect(cases.map(([k, d]) => $hmac(d, k, method)), `n-${method}`).is(expected) ;
+                t.expect(cases.map(([k, d]) => $slowhmac(d, k, method)), `s-${method}`).is(expected) ;
+                t.expect(cases.map(([k, d]) => _hex($hmac(d, k, method, { dataOutput:true }))), `nd-${method}`).is(expected) ;
+                t.expect(cases.map(([k, d]) => _hex($slowhmac(d, k, method, { dataOutput:true }))), `sd-${method}`).is(expected) ;
+            }
+            // NIST HMAC-SHA3-256 example: 32 bytes key 00..1f, 'Sample message for keylen<blocklen'
+            const nistKey = Uint8Array.from({ length:32 }, (_, i) => i) ;
+            t.expect0($slowhmac('Sample message for keylen<blocklen', nistKey, SHA3256)).is('4fe8e202c4f058e8dddc23d8c34e467343e23555e24fc2f025d598f558f67205') ;
+            t.expect1($hmac('Sample message for keylen<blocklen', nistKey, SHA3256)).is('4fe8e202c4f058e8dddc23d8c34e467343e23555e24fc2f025d598f558f67205') ;
+        }) ;
+
+        group.unary("pure TypeScript HMAC equals the native one (keys around the block size, messages of 0 to 300 bytes)", async (t) => {
+            const messages = Array.from({ length:44 }, (_, i) => $randomBytes(Math.min(i * 7, 300))) ;
+            for (const method of __hmacMethods) {
+                const block = __hmacBlocks[method] ;
+                const failures:string[] = [] ;
+                for (const klen of [0, 1, block - 1, block, block + 1, 2 * block + 3]) {
+                    const key = $randomBytes(klen) ;
+                    for (const m of messages) {
+                        const expected = $ok(_nodeHmac(method, key, m)) ? _nodeHmac(method, key, m) : $hmac(m, key, method) ;
+                        if ($slowhmac(m, key, method) !== expected) { failures.push(`${klen}/${m.length}`) ; }
+                    }
+                }
+                t.expect(failures, `r-${method}`).is([]) ;
+            }
+        }) ;
+
+        group.unary("$hmac() arguments: strings, encodings, default and unknown methods, crypto provider", async (t) => {
+            t.expect0($hmac('what do ya want for nothing?', 'Jefe')).is(__hmacVectors.SHA256[1]) ; // SHA256 by default
+            t.expect1($hmac('what do ya want for nothing?', 'Jefe', null)).is(__hmacVectors.SHA256[1]) ;
+            t.expect2($hmac('été', 'clé')).is($hmac(Buffer.from('été', 'latin1'), Buffer.from('clé', 'latin1'))) ; // binary strings by default
+            t.expect3($hmac('été', 'clé', SHA256, { encoding:'utf8', keyEncoding:'utf8' })).is($hmac(Buffer.from('été', 'utf8'), Buffer.from('clé', 'utf8'))) ;
+            t.expect4($slowhmac('été', 'clé', SHA512, { encoding:'utf8', keyEncoding:'utf8' })).is($hmac(Buffer.from('été', 'utf8'), Buffer.from('clé', 'utf8'), SHA512)) ;
+            t.expect5($hmac('', '')).is($slowhmac(new Uint8Array(0), new Uint8Array(0))) ;
+            t.expect6($hmac(new TSData(Buffer.from('Hi There')), new Uint8Array(20).fill(0x0b), SHA384)).is(__hmacVectors.SHA384[0]) ;
+            t.expect7($hmac('x', 'k', SHA256, { dataOutput:true }) instanceof Uint8Array).true() ;
+            t.expect8(() => $hmac('x', 'k', 'MD5' as any)).toThrow() ;
+            t.expect9(() => $slowhmac('x', 'k', 'toString' as any)).toThrow() ;
+            t.expectA(() => $hmac([1, 256] as any, 'k')).toThrow() ;
+
+            const seen:string[] = [] ;
+            $setCryptoProvider({ createHmac:(algo, key) => {
+                seen.push(`${algo}:${key.length}`) ;
+                return { update() {}, digest() { return 'beef' ; } } ;
+            }}) ;
+            try {
+                t.expectB($hmac('x', 'key', SHA3384)).is('beef') ;
+                t.expectC(seen).is(['sha3-384:3']) ;
+                $setCryptoProvider({ createHmac:() => { throw new Error('no hmac') ; } }) ;
+                t.expectD($hmac('what do ya want for nothing?', 'Jefe', SHA224)).is(__hmacVectors.SHA224[1]) ; // silent fall back
+            }
+            finally { $setCryptoProvider(null) ; }
+        }) ;
+
+        group.unary("$timingSafeEqual() and TSCrypto.timingSafeEqual()", async (t) => {
+            const a = Uint8Array.from([1, 2, 3, 4]) ;
+            t.expect0($timingSafeEqual(a, Buffer.from([1, 2, 3, 4]))).true() ;
+            t.expect1($timingSafeEqual(a, Uint8Array.from([1, 2, 3, 5]))).false() ;
+            t.expect2($timingSafeEqual(a, Uint8Array.from([1, 2, 3]))).false() ;
+            t.expect3($timingSafeEqual(a, Uint8Array.from([1, 2, 3, 4, 0]))).false() ;
+            t.expect4($timingSafeEqual('', new Uint8Array(0))).true() ;
+            t.expect5($timingSafeEqual('', 'a')).false() ;
+            t.expect6($timingSafeEqual('é', Uint8Array.from([0xc3, 0xa9]))).true() ; // strings are UTF-8 bytes
+            t.expect7($timingSafeEqual('abc', 'abd')).false() ;
+            t.expect8($timingSafeEqual(__hmacVectors.SHA256[0], $hmac('Hi There', new Uint8Array(20).fill(0x0b)) as string)).true() ;
+            t.expect9([
+                TSCrypto.timingSafeEqual(a, Uint8Array.from([1, 2, 3, 4])), TSCrypto.timingSafeEqual(a, Uint8Array.from([1, 2, 3, 5])),
+                TSCrypto.timingSafeEqual(a, Uint8Array.from([1, 2, 3])), TSCrypto.timingSafeEqual(Uint8Array.from([1, 2, 3]), a), 
+                TSCrypto.timingSafeEqual(Uint8Array.from([0]), new Uint8Array(0)), TSCrypto.timingSafeEqual(new Uint8Array(0), new Uint8Array(0))
+            ]).is([true, false, false, false, false, true]) ;
+            t.expectA(() => $timingSafeEqual([1, 300] as any, 'a')).toThrow() ;
+        }) ;
     })
 ] ;
+
+// SHA-3 hash functions (1.8.15)
+const __sha3 = [
+    { method:SHA3224, bits:224, str:TSCrypto.sha3224String, data:TSCrypto.sha3224, fn:$sha3224 },
+    { method:SHA3256, bits:256, str:TSCrypto.sha3256String, data:TSCrypto.sha3256, fn:$sha3256 },
+    { method:SHA3384, bits:384, str:TSCrypto.sha3384String, data:TSCrypto.sha3384, fn:$sha3384 },
+    { method:SHA3512, bits:512, str:TSCrypto.sha3512String, data:TSCrypto.sha3512, fn:$sha3512 }
+] ;
+
+const _hex = (v:string|Uint8Array):string => Buffer.from(v as Uint8Array).toString('hex') ;
+
+// node createHash() digest, null where it does not know the SHA-3 family (crypto polyfill of the browser bundles)
+function _nodeSHA3(bits:number, data:Uint8Array):string|null {
+    try { return createHash(`sha3-${bits}`).update(data).digest('hex') ; }
+    catch { return null ; }
+}
+
+// HMAC (1.8.15): RFC 4231 test cases 1 to 7 (the HMAC-SHA3 vectors use them too) and RFC 2202 test cases 1 to 7 for SHA1
+const __hmacMethods = [SHA1, SHA224, SHA256, SHA384, SHA512, SHA3224, SHA3256, SHA3384, SHA3512] ;
+const __hmacBlocks:TSDictionary<number> = { SHA1:64, SHA224:64, SHA256:64, SHA384:128, SHA512:128, SHA3224:144, SHA3256:136, SHA3384:104, SHA3512:72 } ;
+const __bytes = (n:number, v:number) => new Uint8Array(n).fill(v) ;
+const __sequence = Uint8Array.from({ length:25 }, (_, i) => i + 1) ;
+const __rfc4231Cases:Array<[Uint8Array|string, Uint8Array|string]> = [
+    [__bytes(20, 0x0b), 'Hi There'],
+    ['Jefe', 'what do ya want for nothing?'],
+    [__bytes(20, 0xaa), __bytes(50, 0xdd)],
+    [__sequence, __bytes(50, 0xcd)],
+    [__bytes(20, 0x0c), 'Test With Truncation'],
+    [__bytes(131, 0xaa), 'Test Using Larger Than Block-Size Key - Hash Key First'],
+    [__bytes(131, 0xaa), 'This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.']
+] ;
+const __rfc2202Cases:Array<[Uint8Array|string, Uint8Array|string]> = [
+    [__bytes(20, 0x0b), 'Hi There'],
+    ['Jefe', 'what do ya want for nothing?'],
+    [__bytes(20, 0xaa), __bytes(50, 0xdd)],
+    [__sequence, __bytes(50, 0xcd)],
+    [__bytes(20, 0x0c), 'Test With Truncation'],
+    [__bytes(80, 0xaa), 'Test Using Larger Than Block-Size Key - Hash Key First'],
+    [__bytes(80, 0xaa), 'Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data']
+] ;
+const __hmacVectors:TSDictionary<string[]> = {
+    SHA1: [
+        'b617318655057264e28bc0b6fb378c8ef146be00',
+        'effcdf6ae5eb2fa2d27416d5f184df9c259a7c79',
+        '125d7342b9ac11cd91a39af48aa17b4f63f175d3',
+        '4c9007f4026250c6bc8414f9bf50c86c2d7235da',
+        '4c1a03424b55e07fe7f27be1d58bb9324a9a5a04',
+        'aa4ae5e15272d00e95705637ce8a3b55ed402112',
+        'e8e99d0f45237d786d6bbaa7965c7808bbff1a91'
+    ],
+    SHA224: [
+        '896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22',
+        'a30e01098bc6dbbf45690f3a7e9e6d0f8bbea2a39e6148008fd05e44',
+        '7fb3cb3588c6c1f6ffa9694d7d6ad2649365b0c1f65d69d1ec8333ea',
+        '6c11506874013cac6a2abc1bb382627cec6a90d86efc012de7afec5a',
+        '0e2aea68a90c8d37c988bcdb9fca6fa8099cd857c7ec4a1815cac54c',
+        '95e9a0db962095adaebe9b2d6f0dbce2d499f112f2d2b7273fa6870e',
+        '3a854166ac5d9f023f54d517d0b39dbd946770db9c2b95c9f6f565d1'
+    ],
+    SHA256: [
+        'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7',
+        '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843',
+        '773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe',
+        '82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b',
+        'a3b6167473100ee06e0c796c2955552bfa6f7c0a6a8aef8b93f860aab0cd20c5',
+        '60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54',
+        '9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2'
+    ],
+    SHA384: [
+        'afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6',
+        'af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649',
+        '88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27',
+        '3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb',
+        '3abf34c3503b2a23a46efc619baef897f4c8e42c934ce55ccbae9740fcbc1af4ca62269e2a37cd88ba926341efe4aeea',
+        '4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952',
+        '6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e'
+    ],
+    SHA512: [
+        '87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854',
+        '164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737',
+        'fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb',
+        'b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd',
+        '415fad6271580a531d4179bc891d87a650188707922a4fbb36663a1eb16da008711c5b50ddd0fc235084eb9d3364a1454fb2ef67cd1d29fe6773068ea266e96b',
+        '80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598',
+        'e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58'
+    ],
+    SHA3224: [
+        '3b16546bbc7be2706a031dcafd56373d9884367641d8c59af3c860f7',
+        '7fdb8dd88bd2f60d1b798634ad386811c2cfc85bfaf5d52bbace5e66',
+        '676cfc7d16153638780390692be142d2df7ce924b909c0c08dbfdc1a',
+        'a9d7685a19c4e0dbd9df2556cc8a7d2a7733b67625ce594c78270eeb',
+        '49fdd3abd005ebb8ae63fea946d1883cc7f3be2f6b42cdce921110e0',
+        'b4a1f04c00287a9b7f6075b313d279b833bc8f75124352d05fb9995f',
+        '05d8cd6d00faea8d1eb68ade28730bbd3cbab6929f0a086b29cd62a0'
+    ],
+    SHA3256: [
+        'ba85192310dffa96e2a3a40e69774351140bb7185e1202cdcc917589f95e16bb',
+        'c7d4072e788877ae3596bbb0da73b887c9171f93095b294ae857fbe2645e1ba5',
+        '84ec79124a27107865cedd8bd82da9965e5ed8c37b0ac98005a7f39ed58a4207',
+        '57366a45e2305321a4bc5aa5fe2ef8a921f6af8273d7fe7be6cfedb3f0aea6d7',
+        '6e02c64537fb118057abb7fb66a23b3c5d31bc4b9832edf9528474ce498bdd97',
+        'ed73a374b96c005235f948032f09674a58c0ce555cfc1f223b02356560312c3b',
+        '65c5b06d4c3de32a7aef8763261e49adb6e2293ec8e7c61e8de61701fc63e123'
+    ],
+    SHA3384: [
+        '68d2dcf7fd4ddd0a2240c8a437305f61fb7334cfb5d0226e1bc27dc10a2e723a20d370b47743130e26ac7e3d532886bd',
+        'f1101f8cbf9766fd6764d2ed61903f21ca9b18f57cf3e1a23ca13508a93243ce48c045dc007f26a21b3f5e0e9df4c20a',
+        '275cd0e661bb8b151c64d288f1f782fb91a8abd56858d72babb2d476f0458373b41b6ab5bf174bec422e53fc3135ac6e',
+        '3a5d7a879702c086bc96d1dd8aa15d9c46446b95521311c606fdc4e308f4b984da2d0f9449b3ba8425ec7fb8c31bc136',
+        '47c51ace1ffacffd74947246826157838fe243be4734c51835e02aaebca45b272fdb8395389a25831645baf174697e0c',
+        '0fc19513bf6bd878037016706a0e57bc528139836b9a42c3d419e498e0e1fb9616fd669138d33a1105e07c72b6953bcc',
+        '026fdf6b50741e373899c9f7d5406d4eb09fc6665636fc1a530029ddf5cf3ca5a900edce01f5f61e2f408cdf2fd3e7e8'
+    ],
+    SHA3512: [
+        'eb3fbd4b2eaab8f5c504bd3a41465aacec15770a7cabac531e482f860b5ec7ba47ccb2c6f2afce8f88d22b6dc61380f23a668fd3888bb80537c0a0b86407689e',
+        '5a4bfeab6166427c7a3647b747292b8384537cdb89afb3bf5665e4c5e709350b287baec921fd7ca0ee7a0c31d022a95e1fc92ba9d77df883960275beb4e62024',
+        '309e99f9ec075ec6c6d475eda1180687fcf1531195802a99b5677449a8625182851cb332afb6a89c411325fbcbcd42afcb7b6e5aab7ea42c660f97fd8584bf03',
+        'b27eab1d6e8d87461c29f7f5739dd58e98aa35f8e823ad38c5492a2088fa0281993bbfff9a0e9c6bf121ae9ec9bb09d84a5ebac817182ea974673fb133ca0d1d',
+        '0fa7475948f43f48ca0516671e18978c6e21415f4e7d4e47ab7659e73acffa9f0665eb712bfe8369ed2d3d0bda0a6d5dff68918662d639abfd1725187d85a665',
+        '00f751a9e50695b090ed6911a4b65524951cdc15a73a5d58bb55215ea2cd839ac79d2b44a39bafab27e83fde9e11f6340b11d991b1b91bf2eee7fc872426c3a4',
+        '38a456a004bd10d32c9ab8336684112862c3db61adcca31829355eaf46fd5c73d06a1f0d13fec9a652fb3811b577b1b1d1b9789f97ae5b83c6f44dfcf1d67eba'
+    ]
+} ;
+
+// node createHmac() HMAC, null where it is not available (eg. SHA-3 in the crypto polyfill of the browser bundles)
+function _nodeHmac(method:string, key:Uint8Array, data:Uint8Array):string|null {
+    const algo = method.startsWith('SHA3') ? `sha3-${method.slice(4)}` : method.toLowerCase() ;
+    try { return typeof createHmac === 'function' ? createHmac(algo, key).update(data).digest('hex') : null ; }
+    catch { return null ; }
+}

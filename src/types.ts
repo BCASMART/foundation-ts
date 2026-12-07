@@ -65,7 +65,7 @@ export type GUID    = UUID ; // NOSONAR just an alias
 // to have a NormativeStringEncoding from a StringEncoding, use the $encoding() function  
 export type NormativeStringEncoding = 'ascii' | 'latin1' | 'utf8' | 'utf16le' | 'base64' | 'base64url' | 'hex' ;
 export type StringEncoding = NormativeStringEncoding | 
-                            'ASCII' |
+                            'ASCII' | 'us-ascii' | 'US-ASCII' |
                             'bin' | 'BIN' | 'binary' | 'BINARY' | 'LATIN1' | 'iso-latin1' | 'ISO-LATIN1' | 'isolatin1' | 'ISOLATIN1' | 'latin-1' | 'LATIN-1' | 'latin_1' | 'LATIN_1' | 'ISOLatin1' | 'ISO-8859-1' | 'iso-8859-1' | '8859-1' | 'ISO_8859-1' | 'iso-ir-100' | '819' | 'cp819' | 'CP819' | 'IBM819' | 'l1' | 'csISOLatin1' | 'ansicpg819' | '\\ansicpg819' | "ISO8859-1" |
                             'utf-8' | 'UTF8' | 'UTF-8' | 'utf_8' | 'UTF_8' | 
                             'unicode' | 'UNICODE' | 'utf16' | 'utf-16' | 'utf_16' | 'UTF16' | 'UTF-16' | 'UTF_16' | "ucs2" | "ucs-2" | 'ucs_2' | 'UCS2' | 'UCS-2' | 'UCS_2' | 'utf-16le' | 'UTF-16LE' | 'utf_16le' | 'UTF_16LE' | 'UTF16LE' |
@@ -119,6 +119,7 @@ export enum Continents {
     OC = 'OC',
     SA = 'SA'
 }
+// typed ReadonlySet: a Set cannot be frozen, this one is shared (TSParser, JSON Schema...) and must never be modified
 export const TSContinentSet:ReadonlySet<continent> = new Set<continent>(Object.values(Continents)) ;
 
 // ISO 3166-1 alpha-2
@@ -150,6 +151,7 @@ export enum Countries {
     YE = 'YE',  YT = 'YT',  
     ZA = 'ZA',  ZM = 'ZM',  ZW = 'ZW'
 } ;
+// typed ReadonlySet: a Set cannot be frozen, this one is shared (TSParser, JSON Schema...) and must never be modified
 export const TSCountrySet:ReadonlySet<country> = new Set<country>(Object.values(Countries)) ;
 
 // ISO 639-1 (excepted all constructed languages)
@@ -181,6 +183,7 @@ export enum Languages {
     yi = 'yi', yo = 'yo',
     za = 'za', zh = 'zh', zu = 'zu'
 } ;
+// typed ReadonlySet: a Set cannot be frozen, this one is shared (TSParser, JSON Schema...) and must never be modified
 export const TSLanguageSet:ReadonlySet<language> = new Set<language>(Object.values(Languages)) ;
 
 export enum Currencies {
@@ -211,6 +214,7 @@ export enum Currencies {
     YER = 'YER', 
     ZAR = 'ZAR', ZMK = 'ZMK', ZWL = 'ZWL'
 } ;
+// typed ReadonlySet: a Set cannot be frozen, this one is shared (TSParser, JSON Schema...) and must never be modified
 export const TSCurrencySet:ReadonlySet<currency> = new Set<currency>(Object.values(Currencies)) ;
 
 export type continent = keyof typeof Continents ;

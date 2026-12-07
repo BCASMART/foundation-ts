@@ -7,14 +7,16 @@ import { __bufferFromDataLike } from "./data";
 import { $isabsolutepath } from "./fs";
 import { TSCache } from "./tscache";
 import { $isRespCode, TSError } from "./tserrors";
+import { $openAPIDocument, OPENAPI_DEFAULT_PATH, TSServerOpenAPIOptions } from "./tsopenapi";
 import { Resp, Verb } from "./tsrequest";
 import Socket = NodeJS.Socket;
-import { TSPreflightController, TSPreflightResponse, TSEndpointsDefinition, TSServerErrorCodes, TSServerStartStatus, TSWebSiteDefinition } from "./tsserver_types";
-import { TSEndPointRouter, TSServerEndPoint } from "./tsserver_endpoints";
-import { TSStaticWebsite } from "./tsserver_websites";
+import { TSPreflightController, TSPreflightResponse, TSEndpointsDefinition, TSServerAfterHook, TSServerBeforeHook, TSServerErrorCodes, TSServerStartStatus, TSWebSiteDefinition } from "./tsserver_types";
+import { __serverHooks, TSEndPointRouter, TSServerEndPoint, TSServerRequestHooks } from "./tsserver_endpoints";
+import { TSStaticResource, TSStaticWebsite } from "./tsserver_websites";
 import { TSURL } from "./tsurl";
 import { Nullable, StringDictionary, TIMER_MAX_DELAY, TSDataLike, TSDictionary, uint, uint16, UINT16_MAX } from "./types";
 import { $insp, $logterm } from "./utils";
+import { $yaml } from "./yaml";
 
 /**
  * This is a minimal singleton HTTP server class provided for testing
@@ -59,6 +61,9 @@ export interface TSServerOptions {
     preflightController?:TSPreflightController|'default'|'permisive'|null ;
     clearCacheInterval?:number | null ; // default is 900s (15 mn)
     maxPreflightResponses?:number | null ; // Maximum number of kept preflight responses. default is 10000
+    before?:TSServerBeforeHook | TSServerBeforeHook[] | null ; // global before hooks of all the end points (see TSServerBeforeHook)
+    after?:TSServerAfterHook | TSServerAfterHook[] | null ;    // global after hooks of all the end points (see TSServerAfterHook)
+    openAPI?:TSServerOpenAPIOptions | null ; // if set, GET on openAPI.path (default '/openapi.json') returns the OpenAPI 3.1 document of the end points, in YAML with a '.yaml' extension (default '/openapi.yaml')
     log?: {
         logger?: TSServerLogger;
         level?: TSServerLogLevel;
@@ -155,6 +160,8 @@ export class TSServer {
     // the number of kept responses is limited
     private readonly _preflightResponseCache:TSCache<string, TSPreflightResponse> ;
     private readonly _sensitiveHeaders: TSHeaderName[];
+    private readonly _hooks:TSServerRequestHooks ;
+    private readonly _openAPIDocuments:Map<string, [string, string]> ; // lowercased path -> [content type, document], empty if there's no OpenAPI document
     private _terminating:boolean = false ;
     private _httpServer:http.Server|https.Server|undefined ;
 
@@ -248,6 +255,7 @@ export class TSServer {
         this._sites = _staticWebsites(endPoints, opts) ;
         this._endPoints = $keys(endPoints).map(path => new TSServerEndPoint(path as string, endPoints[path], this._logger)) ;
         this._router = new TSEndPointRouter(this._endPoints) ;
+        this._openAPIDocuments = _openAPI(endPoints, opts) ; // generated once, at start
 
         this.port = _serverPort(endPoints, opts, this.isHTTPs) ;
         this.host = $ftrim(opts.host) ;
@@ -255,6 +263,12 @@ export class TSServer {
         this._preflightControler = _preflightController(opts) ;
         const mp = $unsigned(opts.maxPreflightResponses) ;
         this._preflightResponseCache = new TSCache<string, TSPreflightResponse>({ maxCount:mp > 0 ? mp : TSServer.DEFAULT_MAX_PREFLIGHT_RESPONSES }) ;
+        this._hooks = {
+            before:__serverHooks('TSServer.constructor(): option before', opts.before),
+            after:__serverHooks('TSServer.constructor(): option after', opts.after),
+            sendError:(e, req, res) => this._sendError(e, req, res),
+            logError:async (message, req) => { if (this._logErrors) { await this._logger(TSServerLogType.Error, message, this, req) ; } }
+        } ;
         TSServer.setClearCachesInterval(opts?.clearCacheInterval) ;
     }
 
@@ -324,6 +338,7 @@ export class TSServer {
             }) ;
         }
         this._validateRootPath(url, req) ;
+        if (this._sendOpenAPIDocument(method, url, originKey, res)) { return ; }
 
         // the end points are routed with the decoded path (it used to be the percent-encoded one, 
         // so a path with a space or an accent, like '/café', was never found)
@@ -383,8 +398,19 @@ export class TSServer {
             message:req,
             query:{}, // the final query will be calculated later
             body:undefined // the final body will be calculated later
-        }, res, this._developerMode) ; 
+        }, res, this._developerMode, this._hooks) ; 
         if (this._logInfo) { await this._logger(TSServerLogType.Log, `did handle ${TSServer.__methodColors[method]}${method}&w resource '${url.pathname}'.`, this, req) ; }
+    }
+
+    // returns true if the request was the GET of the OpenAPI document, which is then sent
+    private _sendOpenAPIDocument(method:Verb, url:TSURL, originKey:string, res: http.ServerResponse):boolean {
+        if (method !== Verb.Get || !this._openAPIDocuments.size) { return false ; }
+        const document = this._openAPIDocuments.get(_routedPathname(url.pathname).toLowerCase()) ;
+        if (!$ok(document)) { return false ; }
+        this._applyValidPreflight(originKey, res) ;
+        res.writeHead(Resp.OK, { 'Content-Type':document[0] }) ;
+        res.end(document[1]) ;
+        return true ;
     }
 
     // a valid preflight response gives its allowed origin to the request response
@@ -408,14 +434,12 @@ export class TSServer {
     // returns true if one of the static web sites did send the resource
     private async _sendStaticResource(url:TSURL, req: http.IncomingMessage, res: http.ServerResponse):Promise<boolean> {
         for (const s of this._sites) {
-            const [b, type] = s.getStaticResource(url.pathname) ;
-            if ($ok(b)) {
+            const r = s.staticResource(url.pathname) ;
+            if ($ok(r)) {
                 if (this._logInfo) { 
                     await this._logger(TSServerLogType.Log, `did handle static resource '${url.pathname}'.`, this, req) ; // NOSONAR: sequential by design
                 }
-                res.setHeader('Content-Type', type)
-                res.writeHead(Resp.OK);
-                res.end(b) ;
+                _writeStaticResource(s, r!, req, res) ;
                 return true ;
             }
         }
@@ -584,6 +608,23 @@ function _serverPort(endPoints:TSDictionary<TSEndpointsDefinition>, opts:TSServe
     return opts.port ;
 }
 
+// the JSON and YAML OpenAPI documents by lowercased path (the YAML path is the JSON one with
+// a '.yaml' extension instead of '.json'), or an empty map
+function _openAPI(endPoints:TSDictionary<TSEndpointsDefinition>, opts:TSServerOptions):Map<string, [string, string]> {
+    const o = opts.openAPI ;
+    if (!$ok(o)) { return new Map() ; }
+    const path = $ftrim($value(o.path, OPENAPI_DEFAULT_PATH)) ;
+    if (path.length < 2 || !path.startsWith('/')) { 
+        TSError.throw(`TSServer.constructor(): bad openAPI path '${path}'`, { openAPI:o }) ; 
+    }
+    const doc = $openAPIDocument(endPoints, o.info, { servers:o.servers }) ;
+    const jsonPath = path.toLowerCase() ;
+    return new Map([
+        [jsonPath, ['application/json', JSON.stringify(doc, undefined, 2)]],
+        [jsonPath.replace(/\.json$/, '') + '.yaml', ['application/yaml', $yaml(doc)]]
+    ]) ;
+}
+
 function _preflightController(opts:TSServerOptions):TSPreflightController {
     if (!$ok(opts.preflightController) || opts.preflightController === 'default') { return _defaultPreflightController ; }
     if (opts.preflightController === 'permisive') { return _permisivePreflightController ; }
@@ -673,3 +714,15 @@ function _defaultPreflightController(_url:TSURL, headers:http.IncomingHttpHeader
     return Promise.resolve({ allowedOrigin:headers["origin"], allowedHeaders:acceptedHeaders, allowedMethods:acceptedMethods }) ;
 }
 
+// a conditional GET request (If-None-Match or If-Modified-Since) is answered by a 304 without content
+// when the file did not change. The validators and the Cache-Control header are sent in both cases
+function _writeStaticResource(site:TSStaticWebsite, r:TSStaticResource, req:http.IncomingMessage, res:http.ServerResponse) {
+    const headers = site.validatorHeaders(r) ;
+    if (TSStaticWebsite.isNotModified(r, req.headers['if-none-match'], req.headers['if-modified-since'])) {
+        res.writeHead(Resp.NotModified, headers) ;
+        res.end() ;
+        return ;
+    }
+    res.writeHead(Resp.OK, { 'Content-Type':r.type, ...headers }) ;
+    res.end(r.content) ;
+}

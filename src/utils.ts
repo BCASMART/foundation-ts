@@ -4,7 +4,7 @@ import { Stream } from "stream"; // NOSONAR: no 'node:' prefix for webpack 5
 import { $tounsigned } from "./commons";
 import { $count, $defined, $isarray, $isfunction, $isint, $issafekey, $isstring, $length, $ok, $strlen } from "./core";
 import { $HTML, $normspaces } from "./strings";
-import { FoundationHTMLEncoding } from "./string_tables";
+import { __hex2, __hex8, FoundationHTMLEncoding } from "./string_tables";
 import { Nullable, TIMER_MAX_DELAY, TSDataLike, uint } from './types';
 import { __bytesFromDataLike } from "./data";
 import { TSError } from "./tserrors";
@@ -69,6 +69,44 @@ export function $timeout(promise:Promise<any>, time:number, exception:any) : Pro
 		promise, 
 		new Promise((_,rejection) => timer = setTimeout(rejection, time, exception))
 	]).finally(() => clearTimeout(timer)) ;
+}
+
+export interface TSPMapOptions {
+    concurrency?:number|null ;  // max number of pending fn() calls, default Infinity (like Promise.all)
+}
+
+/**
+ * Maps items with fn() keeping at most opts.concurrency calls pending at the same time
+ * and resolves with the results in input order (like Promise.all()). The iterable is
+ * pulled lazily, one item each time a worker gets free. Fails fast : the first rejection
+ * (or synchronous throw) of fn() rejects the returned promise and no new call is started
+ * (pending calls are not cancelled, their results or rejections are ignored).
+ * An invalid concurrency rejects the returned promise with a TSError.
+ */
+export async function $pmap<T, R>(items:Nullable<Iterable<T>>, fn:(item:T, index:number) => R | PromiseLike<R>, opts?:Nullable<TSPMapOptions>):Promise<R[]> {
+    const concurrency = opts?.concurrency ?? Infinity ;
+    if (concurrency !== Infinity && !$isint(concurrency, 1)) { TSError.throw('$pmap(): concurrency must be an integer >= 1 or Infinity', { concurrency:concurrency }) ; }
+    if (!$ok(items)) { return [] ; }
+
+    const iterator = items![Symbol.iterator]() ;
+    const results:R[] = [] ;
+    let index = 0, done = false, failed = false ;
+    const worker = async ():Promise<void> => {
+        try {
+            while (!failed) {
+                const next = iterator.next() ;
+                if (next.done) { done = true ; return ; }
+                const i = index++ ;
+                results[i] = await fn(next.value, i) ; // NOSONAR: each worker is sequential by design, the concurrency comes from the parallel workers
+            }
+        }
+        catch (e) { failed = true ; throw e ; }
+    } ;
+    // a worker pulls its first item synchronously, so we stop spawning workers as soon as the iterable is exhausted
+    const workers:Promise<void>[] = [] ;
+    for (let w = 0 ; w < concurrency && !done && !failed ; w++) { workers.push(worker()) ; }
+    await Promise.all(workers) ;
+    return results ;
 }
 
 export async function $readStreamBuffer(stream:Nullable<Stream>):Promise<Buffer|null> {
@@ -318,11 +356,11 @@ export function $hexadump(source: Nullable<TSDataLike>) {
     $logterm("&0&x         00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F chars&0");
     $logterm("&0&x---------------------------------------------------------------------------&0");
 
-    function _H(x: number): string { return (x < sourceLen ? data[x] : 0).toHex2(); }
+    function _H(x: number): string { return __hex2(x < sourceLen ? data[x] : 0); }
     function _B(x: number): string { return x < sourceLen ? __hexadumpChars[data[x]] : '' ; }
 
     for (let p = 0; p < len; p += 16) {
-        $logterm(`&0&j${p.toHex8()} ${_H(p)} ${_H(p + 1)} ${_H(p + 2)} ${_H(p + 3)} ${_H(p + 4)} ${_H(p + 5)} ${_H(p + 6)} ${_H(p + 7)} ${_H(p + 8)} ${_H(p + 9)} ${_H(p + 10)} ${_H(p + 11)} ${_H(p + 12)} ${_H(p + 13)} ${_H(p + 14)} ${_H(p + 15)} &w&G&w ${_B(p)}${_B(p + 1)}${_B(p + 2)}${_B(p + 3)}${_B(p + 4)}${_B(p + 5)}${_B(p + 6)}${_B(p + 7)}${_B(p + 8)}${_B(p + 9)}${_B(p + 10)}${_B(p + 11)}${_B(p + 12)}${_B(p + 13)}${_B(p + 14)}${_B(p + 15)} &0`);
+        $logterm(`&0&j${__hex8(p)} ${_H(p)} ${_H(p + 1)} ${_H(p + 2)} ${_H(p + 3)} ${_H(p + 4)} ${_H(p + 5)} ${_H(p + 6)} ${_H(p + 7)} ${_H(p + 8)} ${_H(p + 9)} ${_H(p + 10)} ${_H(p + 11)} ${_H(p + 12)} ${_H(p + 13)} ${_H(p + 14)} ${_H(p + 15)} &w&G&w ${_B(p)}${_B(p + 1)}${_B(p + 2)}${_B(p + 3)}${_B(p + 4)}${_B(p + 5)}${_B(p + 6)}${_B(p + 7)}${_B(p + 8)}${_B(p + 9)}${_B(p + 10)}${_B(p + 11)}${_B(p + 12)}${_B(p + 13)}${_B(p + 14)}${_B(p + 15)} &0`);
     }
 
     $logterm("&0&x---------------------------------------------------------------------------&0");

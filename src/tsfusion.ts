@@ -9,6 +9,9 @@ import { TSError } from "./tserrors";
 import { TSFusionContextType, TSFusionNodeType, TSFusionTreeNode } from "./tsfusionnode";
 import { Bytes, NormativeStringEncoding, Nullable, TSDataLike, TSDictionary, uint, uint8 } from "./types";
 import { $inspect, $jsonparse, $logterm } from "./utils";
+// install the extensions which the templates use by name ({{set.length}}, {{map.keysArray}}, {{s.sqlLike("A%")}}...)
+import "./mapset" ;
+import "./tsqualifier" ;
 
 export type TSFusionProcedure = (data:any, rootData:any, localContext:TSDictionary, globalContext:TSDictionary, system:TSDictionary) => any ;
 /* 
@@ -103,12 +106,13 @@ export abstract class TSFusionTemplate {
     protected constructor(src:TSDataLike, opts?: Nullable<TSFusionTemplateOptions>, paramCharset?:Nullable<TSCharset>) {
         if (!$ok(opts)) { opts = {}; }
         if (!$ok(paramCharset)) { paramCharset = TSCharset.utf8Charset() ; }
-        const sm = _ascii2data($strlen(opts.startingMark) ? opts.startingMark! : TSFusionTemplate.DefaultStartingMark) ;
-        const em = _ascii2data($strlen(opts.endingMark) ? opts.endingMark! : TSFusionTemplate.DefaultEndingMark) ;
-        const sepa = _ascii2data($strlen(opts.separator) ? opts.separator! : TSFusionTemplate.DefaultSeparator) ;
+        // a non ASCII mark or a plain array element which is not a byte is reported with the class which is built (eg. new TSDataTemplate())
+        const fn = `new ${new.target.name}()` ;
+        const sm = _markData(fn, 'starting mark', $strlen(opts.startingMark) ? opts.startingMark! : TSFusionTemplate.DefaultStartingMark) ;
+        const em = _markData(fn, 'ending mark', $strlen(opts.endingMark) ? opts.endingMark! : TSFusionTemplate.DefaultEndingMark) ;
+        const sepa = _markData(fn, 'separator', $strlen(opts.separator) ? opts.separator! : TSFusionTemplate.DefaultSeparator) ;
         const debug = !!opts.debugParsing ;
-        // a plain array element which is not a byte is reported with the class which is built (eg. new TSDataTemplate())
-        const source = __uint8ArrayFromDataLike(`new ${new.target.name}()`, src) ; 
+        const source = __uint8ArrayFromDataLike(fn, src) ; 
  
         if (debug) {
             $logterm(`&0\n&Y&k ${this.constructor.name} parsing in debug mode &0`) ;
@@ -402,6 +406,14 @@ function _htmlBytes(s:string, charset:TSCharset):Bytes {
 function _ascii2data(s:string)
 { return ASCIICharset.bytesFromString(s) ; }
 
+// the marks chosen by the user must be written in ASCII (a non ASCII character used to be silently altered)
+function _markData(fn:string, role:string, mark:string) {
+    if (ASCIICharset.unencodableIndex(mark) >= 0) {
+        TSError.throw(`${fn}: ${role} '${mark}' must be written in ASCII`, { role:role, mark:mark }) ;
+    }
+    return _ascii2data(mark) ;
+}
+
 function _data2ascii(d:Nullable<Bytes>, start?:number, end?:number) 
 { return $ok(d) ? ASCIICharset.stringFromBytes(d!, start, end) : '' ; }
 
@@ -418,7 +430,8 @@ function _parseHTML(src:Uint8Array, options?:TSFusionTemplateOptions):[TSData, T
         $logterm(`&0&x - &c ending mark&x:          &p${endingMark}&0`)
         $logterm(`&0&x - &c separator&x:            &p${separator}&0`)
     }
-    return new HTMLFusionParser(src, _ascii2data(startingMark), _ascii2data(endingMark), _ascii2data(separator), debug).parse() ;
+    const fn = 'new TSHTMLTemplate()' ; // the only caller
+    return new HTMLFusionParser(src, _markData(fn, 'starting mark', startingMark), _markData(fn, 'ending mark', endingMark), _markData(fn, 'separator', separator), debug).parse() ;
 }
 
 // ====================== fusion template parsing ======================

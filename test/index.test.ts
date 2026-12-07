@@ -62,6 +62,7 @@ import { fuzzGroups } from './fuzz.test';
 import { edgeGroups } from './edges.test';
 import { charsetGroups } from './tscharset.test';
 import { contractGroups } from './contract.test';
+import { yamlGroups } from './yaml.test';
 
 const dumper = args.length === 1 && args.first() === '-list' ;
 const tester = new TSTester("Foundation-ts unary tests") ;
@@ -105,6 +106,7 @@ tester.addGroups(fuzzGroups,        "fuzz") ;
 tester.addGroups(edgeGroups,        "edges") ;
 tester.addGroups(charsetGroups,     "charsets") ;
 tester.addGroups(contractGroups,    "contract") ;
+tester.addGroups(yamlGroups,        "yaml") ;
 
 tester.addGroup("Testing tester system itself", async (group) => {
     const date = new TSDate() ;

@@ -1,6 +1,6 @@
 import * as __core from "./core";
 import { $isnumber, $value } from "./core";
-import { FoundationNewLineNumberCodeSet, FoundationStricWhiteSpacesNumberCodeSet, FoundationWhiteSpacesNumberCodeSet } from "./string_tables";
+import { __hex1, __hex2, __hex4, __hex8, __hexaValue, __isNewLine, __isStrictWhiteSpace, __isWhiteSpace } from "./string_tables";
 import { TSDate } from "./tsdate";
 import { $components, $durationcomponents, $durationDescription, TSDurationDescriptionOptions, $durationNumber2StringFormat, TSDateComp, TSDurationComp } from "./tsdatecomp";
 import { $unitDefinition, LocaleInfo } from "./tsdefaults";
@@ -49,17 +49,6 @@ export function $meters(n: Nullable<number>, decimalPlaces:number = 2) {
     return __unit(n, { decimalPlaces:decimalPlaces})
 }
 
-const FoundationHexaChars = '0123456789ABCDEF' ;
-const FoundationHexaLowerChars = '0123456789abcdef' ;
-
-// byte -> 2 hex chars, precomputed once for both cases
-const FoundationHexaBytesUpper:string[] = new Array(256) ;
-const FoundationHexaBytesLower:string[] = new Array(256) ;
-for (let i = 0 ; i < 256 ; i++) {
-    FoundationHexaBytesUpper[i] = FoundationHexaChars[i >> 4]      + FoundationHexaChars[i & 0xF] ;
-    FoundationHexaBytesLower[i] = FoundationHexaLowerChars[i >> 4] + FoundationHexaLowerChars[i & 0xF] ;
-}
-
 declare global {
     export interface Number {
         bytes:              (this:number, decimalPlaces?:number, locale?:Nullable<LocaleInfo>) => string ;
@@ -104,40 +93,22 @@ $declareMethods(Number, {
     fpad2(this:number, failedChar?:string) { return _fpad(this, 2, failedChar) ; },
     fpad3(this:number, failedChar?:string) { return _fpad(this, 3, failedChar) ; },
     fpad4(this:number, failedChar?:string) { return _fpad(this, 4, failedChar) ; },
-    hexaValue(this:number):number {
-        if (this >= 48 && this < 58)  { return this - 48 ; }
-        if (this >= 65 && this < 71)  { return this - 55 ; }
-        if (this >= 97 && this < 103) { return this - 87 ; }
-        return -1 ;
-    },
+    hexaValue(this:number):number { return __hexaValue(this) ; },
     icast(this:number):number { return Math.trunc(this) ; },
-    isNewLine(this:number):boolean { return FoundationNewLineNumberCodeSet.has(this) ; },
-    isWhiteSpace(this:number):boolean { return FoundationWhiteSpacesNumberCodeSet.has(this) ; },
-    isStrictWhiteSpace(this:number):boolean { return FoundationStricWhiteSpacesNumberCodeSet.has(this) ; },
+    isNewLine(this:number):boolean { return __isNewLine(this) ; },
+    isWhiteSpace(this:number):boolean { return __isWhiteSpace(this) ; },
+    isStrictWhiteSpace(this:number):boolean { return __isStrictWhiteSpace(this) ; },
     meters(this:number, decimalPlaces?:number):string { return $meters(this, decimalPlaces) ; },
     round(this:number, decimalPlaces?:number):number { return _round(this, decimalPlaces) ; },
     singular(this:number):boolean { return this === 1 ; },
     toDate(this:number):Date|null { return $isnumber(this) ? new Date(this) : null ; },
     toDurationString(this:number, format?:Nullable<string>) { return $durationNumber2StringFormat(this, format) ; },
     toDurationDescription(this:number, opts?:Nullable<TSDurationDescriptionOptions>) { return $durationDescription(this, opts) ; },
-// toHexN() : the receiver is coerced to uint32 with `>>> 0` (fast, and gives the
-// two's-complement representation for negatives) instead of the full $tounsigned() check
-    toHex1(this:number, toLowerCase?:Nullable<boolean>):string {
-        return (toLowerCase ? FoundationHexaLowerChars : FoundationHexaChars)[(this >>> 0) & 0x0F] ;
-    },
-    toHex2(this:number, toLowerCase?:Nullable<boolean>):string {
-        return (toLowerCase ? FoundationHexaBytesLower : FoundationHexaBytesUpper)[(this >>> 0) & 0xFF] ;
-    },
-    toHex4(this:number, toLowerCase?:Nullable<boolean>):string {
-        const n = this >>> 0 ;
-        const t = toLowerCase ? FoundationHexaBytesLower : FoundationHexaBytesUpper ;
-        return t[(n >>> 8) & 0xFF] + t[n & 0xFF] ;
-    },
-    toHex8(this:number, toLowerCase?:Nullable<boolean>):string {
-        const n = this >>> 0 ;
-        const t = toLowerCase ? FoundationHexaBytesLower : FoundationHexaBytesUpper ;
-        return t[(n >>> 24) & 0xFF] + t[(n >>> 16) & 0xFF] + t[(n >>> 8) & 0xFF] + t[n & 0xFF] ;
-    },
+// toHexN() : the receiver is coerced to uint32 with `>>> 0` (see __hexN() in string_tables.ts)
+    toHex1(this:number, toLowerCase?:Nullable<boolean>):string { return __hex1(this, toLowerCase) ; },
+    toHex2(this:number, toLowerCase?:Nullable<boolean>):string { return __hex2(this, toLowerCase) ; },
+    toHex4(this:number, toLowerCase?:Nullable<boolean>):string { return __hex4(this, toLowerCase) ; },
+    toHex8(this:number, toLowerCase?:Nullable<boolean>):string { return __hex8(this, toLowerCase) ; },
     toInt(this:number, defaultValue?:int):int { return _toint(this, defaultValue) ; },
     toTSDate(this:number):TSDate|null { return TSDate.fromTimeStamp(this) ; },
     toUnsigned(this:number, defaultValue?:uint):uint { return _tounsigned(this, defaultValue) ; },

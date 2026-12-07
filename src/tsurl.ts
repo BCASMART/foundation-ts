@@ -55,6 +55,7 @@ export class TSURL implements TSObject, TSClone<TSURL> {
     public static readonly HostMaxLength = 255 ;
     // frozen: only read to build the sets below
     public static readonly AutoEscapeChars:ReadonlyArray<string> = $freeze(['{', '}', '|', '\\', '^', '`', "'", '<', '>', '"', ' ', '\r', '\n', '\t']) ;
+    // the 3 following sets are typed ReadonlySet: a Set cannot be frozen, they are shared and must never be modified
     public static readonly StandardURLProtocols:ReadonlySet<string> = new Set(['http:', 'https:', 'file:', 'ftp:', 'ws:', 'wss:']) ;
     public static readonly AutoEscapeCharSet:ReadonlySet<string> = new Set(TSURL.AutoEscapeChars) ;
     public static readonly EndhostCharSet:ReadonlySet<string> = new Set(['%', '/', '?', ';', '#', ...TSURL.AutoEscapeChars]) ;

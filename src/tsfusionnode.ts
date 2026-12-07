@@ -3,7 +3,7 @@ import { $count, $inbrowser, $isarray, $isbool, $isfunction, $isint, $isiterable
 import { $bytescompare, $bytesequal, $compare, $datecompare, $equal, $numcompare, $setequal, $unorderedEqual } from "./compare";
 import { $bufferFromArrayBuffer, $bufferFromBytes, $uint8ArrayFromBytes, $uint8ArrayFromDataLike, $arrayBufferFromBytes, $decodeBase64, $encodeBase64 } from "./data"
 import { $timeBetweenDates } from "./date"
-import { $bytes, $div, $fpad, $fpad2, $fpad3, $fpad4, $meters, $round } from "./number";
+import { $bytes, $div, $fpad, $fpad2, $fpad3, $fpad4, $meters, $round } from "./number"; // NOSONAR: $div is depreacted but we may keep it for fusion
 import { $ascii, $capitalize, $firstcap, $HTML, $left, $lines, $ltrim, $normspaces, $right, $rtrim, $trim } from "./strings";
 import { $dayisvalid, $dayOfWeekFromTimestamp, $dayOfYear, $hourFromTimestamp, $insettimestamp, $isleap, $minuteFromTimestamp, $secondFromTimestamp, $timeisvalid, $timestamp, $timestampWithoutTime, $weekOfYear, TSDate } from "./tsdate";
 import { TSDefaults, $tmp, $locales, $country, $language, $currency, $default } from "./tsdefaults";
@@ -12,7 +12,6 @@ import { TSFusionProcedure, TSFusionTemplate } from "./tsfusion";
 import { $iscollection } from "./tsobject";
 import { Bytes, Nullable, TSDictionary } from "./types";
 import { $insp, $inspect, $stack, $term, $termclean } from "./utils";
-import { $declareMethods } from "./object";
 
 /** @internal */
 export enum TSFusionContextType {
@@ -144,7 +143,7 @@ export class TSFusionTreeNode {
                     $numcompare, $datecompare, $bytescompare, $compare, $bytesequal, $equal, $setequal, $unorderedEqual,
                     $bufferFromArrayBuffer, $bufferFromBytes, $uint8ArrayFromBytes, $uint8ArrayFromDataLike, $arrayBufferFromBytes, $decodeBase64, $encodeBase64,
                     $timeBetweenDates,
-                    $div, $round, $fpad, $fpad2, $fpad3, $fpad4, $bytes, $meters,
+                    $div, $round, $fpad, $fpad2, $fpad3, $fpad4, $bytes, $meters, // NOSONAR: $div is depreacted but we may keep it for fusion
                     $ascii, $trim, $rtrim, $ltrim, $left, $right, $lines, $firstcap, $capitalize, $normspaces, $HTML,
                     $isleap, $dayisvalid, $timeisvalid, $timestamp, $secondFromTimestamp, $minuteFromTimestamp, $hourFromTimestamp, $timestampWithoutTime, $dayOfYear, $dayOfWeekFromTimestamp, $weekOfYear, $insettimestamp,
                     $tmp, $locales, $country, $language, $currency, $default,
@@ -351,7 +350,21 @@ function _contextTarget(contextType:TSFusionContextType, stack:any[], localStack
 
 function _enumeratedItems(v:any):any {
     if ($iscollection(v)) { return v.getItems() ; }
-    return $ismethod(v, 'fusionEnumeration') ? v.fusionEnumeration() : [v] ;
+    if ($ismethod(v, 'fusionEnumeration')) { return v.fusionEnumeration() ; }
+    if (v instanceof Map) { return __mapFusionEnumeration(v) ; }
+    return v instanceof Set ? __setFusionEnumeration(v) : [v] ;
+}
+
+// the only implementations of the enumeration of Set and Map in the fusion templates.
+// The fusionEnumeration() methods installed by mapset.ts delegate to them
+/** @internal */
+export function __setFusionEnumeration(set:Set<any>):any[] { return Array.from(set) ; }
+
+/** @internal */
+export function __mapFusionEnumeration(map:Map<any,any>):any[] {
+    const ret:any[] = [] ;
+    map.forEach((value:any, key:any) => ret.push({key:key, value:value})) ;
+    return ret ;
 }
 
 function _valueForKeyPath(stack:any[], keyPath:string[]|undefined, dataType:string, unknownAsError:boolean, parameters:any[]|undefined, errors?:string[]):any 
@@ -439,19 +452,3 @@ function _keyPathStop(w:KeyPathWalk, error:string):KeyPathStep {
     w.errors?.push(error) ;
     return { value:undefined, stop:true } ;
 }
-
-declare global {
-    export interface Set<T> extends TSFusionEnumeration {}
-    export interface Map<K,V> extends TSFusionEnumeration {}
-}
-
-$declareMethods(Set, {
-    fusionEnumeration(this:Set<any>):any[] { return Array.from(this) ; },
-}) ;
-$declareMethods(Map, {
-    fusionEnumeration(this:Map<any,any>):any[] {
-        const ret:any[] = [] ;
-        this.forEach((value:any, key:any) => ret.push({key:key, value:value})) ;
-        return ret ;
-    },
-}) ;

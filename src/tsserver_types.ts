@@ -51,12 +51,44 @@ export class TSServerResponse
 
 export type TSEndPointController = (req:TSServerRequest, resp:TSServerResponse, context?:TSDictionary) => Promise<void> ;
 
+/**
+ * Middlewares of the end points (see TSServerOptions.before/after and TSEndPoint.before/after).
+ * They are called in this order: global before hooks, end point before hooks, controller, 
+ * end point after hooks, global after hooks.
+ *
+ * A before hook is called before the query and the body are parsed and validated: req.query is {} and 
+ * req.body is undefined (the raw query is in req.url.searchParams, the body is still in the req.message 
+ * stream, which must not be read by the hook). The path parameters are already validated in req.parameters.
+ * It stops the processing (the next before hooks and the controller are not called) when it returns false 
+ * or sends a response itself (eg. a 401). Returning false without sending a response gives an empty 403 response.
+ * A before hook which throws is handled like a controller error (error response with the TSError status).
+ *
+ * An after hook is called after the controller, after a before hook did stop the processing or after an 
+ * error (given as the error argument, the error response being already sent). It is made for observation
+ * (logs, timing, metrics): the response may already be sent and the after hooks cannot change its body.
+ * An after hook which throws is logged by the server logger and does not change the response.
+ *
+ * The hooks and the controller receive the same per request context: a shallow copy of the end point 
+ * context (or an empty dictionary), that the before hooks may enrich for the controller (eg. with an 
+ * authenticated user). Without any hook, the controller receives the end point context itself, as before.
+ */
+export type TSServerBeforeHook = (req:TSServerRequest, resp:TSServerResponse, context:TSDictionary) => Promise<boolean|void> ;
+export type TSServerAfterHook = (req:TSServerRequest, resp:TSServerResponse, context:TSDictionary, error?:any) => Promise<void> ;
+
 export interface TSEndPoint {
     controller:TSEndPointController ;
     query?: {[key: string]: TSLeafNode } ;
     body?:TSNode ;
     response?:TSNode ;
     context?:TSDictionary | null ;
+    before?:TSServerBeforeHook | TSServerBeforeHook[] | null ;
+    after?:TSServerAfterHook | TSServerAfterHook[] | null ;
+    // documentation fields, only used by the OpenAPI generation (see tsopenapi.ts)
+    summary?:string | null ;
+    description?:string | null ;
+    tags?:string[] | null ;
+    operationId?:string | null ;
+    deprecated?:boolean | null ;
 }
 
 /** 
@@ -100,7 +132,9 @@ export interface TSWebSiteDefinition {
     maxCachedFileSize?:number,
     maxCachedFiles?:number,
     maxBlacklistedFiles?:number,
-    blacklistDuration?:number      // seconds during which a missing file is not looked for again (default 60)
+    blacklistDuration?:number,     // seconds during which a missing file is not looked for again (default 60)
+    cacheControl?:string|null      // the Cache-Control header of the files (default 'no-cache': the browsers revalidate 
+                                   // them with conditional requests answered by 304). null or '' sends no header
 }
 
 export enum TSServerErrorCodes {

@@ -1,6 +1,6 @@
 import { $ok, $string } from "../src/commons";
 import { $argCheck, $args, $env, $parsedenv, TSArgument, TSArgumentDictionary } from "../src/env";
-import { $ext, $withoutext } from "../src/fs";
+import { $absolute, $ext, $path, $readString, $withoutext } from "../src/fs";
 import { TSDate } from "../src/tsdate";
 import { TSLeafNode } from "../src/tsparser";
 import { TSTest } from "../src/tstester";
@@ -135,6 +135,19 @@ TSTest.group("Environment manipulation functions", async (group) => {
                 t.expectZ(process.env.BB).is('BB') ;                
             } 
         }
+    }) ;
+
+    group.unary("$env() on an anonymized real .env file", async (t) => {
+        if ($inbrowser()) { return ; }
+        const text = $readString($absolute($path('test', 'env.production.sample')))! ;
+        const env = $env(text) ;
+        t.expect0(Object.keys(env!).length).is(57) ;
+        const long = text.split('\n').find(l => l.startsWith('WEBCERT_QDC_LFPLCMN='))! ;
+        t.expect1(env?.WEBCERT_QDC_LFPLCMN).is(long.slice("WEBCERT_QDC_LFPLCMN='".length, -1)) ; // single quotes: no substitution of '$OPzlg'
+        t.expect2(env?.WEBCERT_QDC_LFPLCMN.includes(':$OPzlg=')).true() ;
+        t.expect3(env?.PAYMENT_LZWXWMJ_WM).is('iry_irCBWWqptT') ;
+        t.expect4(env?.MYAPP_QONBT).is('Mon appli') ;
+        t.expect5(env?.MYAPP_BHQP_HVZFC_OAHJ).is('~/Behqvqn/tnyxocvkz-mqmfdm/QB-XK/yykqcgpw-ietwu/xtp/vhmzx/SfmndfaAwfqB5Ntkev.lmyj') ;
     }) ;
 
     group.unary("$parsedEnv() function", async (t) => {

@@ -24,6 +24,8 @@ function _isRespCodeError(args:IArguments):boolean {
 // HTTP-status outcome (see the constructor : those skip stack capture).
 export function $isRespCode(v:Nullable<number>):v is Resp { return $ok(v) && _respValues.has(v!) ; }
 
+// The two singletons of TSUniqueError are deliberately NOT frozen (code catching a thrown
+// error may modify it, eg. err.message) but they are shared: users must never modify them.
 export class TSUniqueError extends Error implements TSLeafInspect {
 	private static __timeoutInstance:TSUniqueError ;
 	private static __genericInstance:TSUniqueError ;

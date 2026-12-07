@@ -158,7 +158,7 @@ export const dataGroups = [
             t.expect5($bufferFromHexaString("abc")).null() ;             // odd length
             t.expect6($bufferFromHexaString("xyzw")).null() ;           // non-hex chars
             t.expect7($bufferFromHexaString("0xDEAD")).null() ;         // no 0x prefix accepted
-            t.expect8($bufferFromHexaString("DE AD")).null() ;          // no whitespace accepted
+            t.expect8($bufferFromHexaString("DE AD")).null() ;          // no white space between the digits
             t.expect9($uint8ArrayFromHexaString("nothex")).null() ;
             t.expectA($arrayBufferFromHexaString("41424344")).is($arrayBufferFromBytes(Buffer.from("ABCD"))) ;
             t.expectB($arrayBufferFromHexaString("zz")).null() ;
@@ -167,6 +167,22 @@ export const dataGroups = [
             t.expectD($encodeHexa(Buffer.from([0x0A, 0xFF, 0x10]), true)).is("0aff10") ;
             t.expectE($decodeHexa($encodeHexa(Buffer.from("round-trip me")))).is(Buffer.from("round-trip me")) ;
             t.expectF(() => $decodeHexa("nothex")).toThrow() ;
+            // a valid beginning, a non ASCII digit (or a surrogate) or an odd length: null for each function
+            t.expectG([$bufferFromHexaString("41zz42"), $bufferFromHexaString("41\u00E92"), $uint8ArrayFromHexaString("41\uD83D\uDE00", true), $arrayBufferFromHexaString("414")]).is([null, null, null, null]) ;
+            t.expectH(() => $decodeHexa("414")).toThrow('$decodeHexa()') ;
+            const long = '41'.repeat(100) ; // 200 digits: the native codec under Node, with a non latin1 character read as its low byte ('1')
+            t.expectI([$bufferFromHexaString(long + 'zz'), $bufferFromHexaString(long + '4\u0131'), $bufferFromHexaString(long + '\u00E91'), $bufferFromHexaString(long + '4')]).is([null, null, null, null]) ;
+            t.expectJ($bufferFromHexaString(long + 'aF')).is(Buffer.from(long + 'af', 'hex')) ;
+            // the white spaces (space, tab, CR, LF) at the start and at the end are ignored, not the inner ones (1.8.15)
+            const AB = Buffer.from('AB') ;
+            for (const s of [' 4142', '4142 ', '\t4142\r\n']) {
+                const all = [$bufferFromHexaString(s), $decodeHexa(s), $uint8ArrayFromHexaString(s), $uint8ArrayFromHexaString(s, true), $arrayBufferFromHexaString(s)] ;
+                t.expect(all.map(b => Buffer.from(b as Uint8Array)), JSON.stringify(s)).is([AB, AB, AB, AB, AB]) ;
+            }
+            t.expectK([$uint8ArrayFromHexaString('41 42'), $arrayBufferFromHexaString('41\n42'), $bufferFromHexaString(long + ' 414')]).is([null, null, null]) ;
+            t.expectL(() => $decodeHexa('41 42')).toThrow('$decodeHexa()') ;
+            t.expectM([$bufferFromHexaString(' \t\r\n'), $decodeHexa('  '), Buffer.from($uint8ArrayFromHexaString('  ')!)]).is([Buffer.alloc(0), Buffer.alloc(0), Buffer.alloc(0)]) ; // like ''
+            t.expectN($bufferFromHexaString('\n ' + long + 'aF\r\n')).is(Buffer.from(long + 'af', 'hex')) ; // native codec under Node
         }) ;
 
         group.unary("$dataXOR() function", async(t) => {
@@ -260,14 +276,42 @@ export const dataGroups = [
                 t.expect(Array.from(__pureDecodeBase64(std)), `dec-std-${l}`).is(Array.from(bytes)) ;
                 t.expect(Array.from(__pureDecodeBase64(url)), `dec-url-${l}`).is(Array.from(bytes)) ;
             }
-            // the decoder skips whitespace, stray padding and code points > 0xFF
-            t.expect0(Array.from(__pureDecodeBase64("QU JD  =="))).is([65, 66, 67]) ;
+            // the spaces and the invalid texts: see the next group
             t.expect1(__pureDecodeBase64('').length).is(0) ;
-            t.expect2(__pureDecodeBase64('QU' + String.fromCharCode(0x2028) + 'JD').length).is(3) ;
-            t.expect3(__pureDecodeBase64('Q').length).is(0) ;                     // 6 bits -> no full byte
 
             t.expect4($encodeBytesToHexa([] as any)).is('') ;                    // empty non-Buffer -> ''
             t.expect5($encodeBytesToHexa([0xa, 0xbc] as any)).is('0ABC') ;       // plain number[] -> table path
+        }) ;
+
+        group.unary("base64 decoding accepts the spaces and the right padding, and throws on anything else (1.8.15)", async (t) => {
+            // the same rule for the native decoder (Node), the pure JS one (browsers, QuickJS) and the charsets
+            const decoders:[string, (s:string) => Uint8Array][] = [['$decodeBase64()', $decodeBase64], ['$decodeBase64URL()', $decodeBase64URL], ['$decodeBase64()', __pureDecodeBase64]] ;
+            const valid:[string, number[]][] = [
+                ['QUJD\r\nREVG\n', [65, 66, 67, 68, 69, 70]],   // MIME lines
+                [' QQ = = ', [65]],
+                ['-_8/+w', [0xFB, 0xFF, 0x3F, 0xFB]],              // both alphabets, even mixed
+            ] ;
+            const invalid:[string, string, number][] = [
+                ['QUJD!!RA==', "invalid base64 character '!'", 4],
+                ['QUJ\u0144', "invalid base64 character '\u0144'", 3],   // Buffer reads its low byte ('D')
+                ['QU\u2028JD', "invalid base64 character '\u2028'", 2],
+                ['QQ=', "misplaced base64 character '='", 2],            // a wrong padding
+                ['QUJD==', "misplaced base64 character '='", 5],
+                ['QQ==QQ==', "misplaced base64 character 'Q'", 4],       // nothing but '=' after the padding
+                ['QUJDQ', "misplaced base64 character 'Q'", 4],          // 6 bits cannot give a byte
+            ] ;
+            const long = 'QUJD'.repeat(20) ; // a long text is decoded by the native codec under Node
+            for (const [name, decode] of decoders) {
+                for (const p of ['', long]) {
+                    const before = Array.from(decode(p)) ;
+                    for (const [s, bytes] of valid) { t.expect(Array.from(decode(p + s)), `${name} '${s}' ${p.length}`).is([...before, ...bytes]) ; }
+                    for (const [s, what, i] of invalid) {
+                        t.expect(() => decode(p + s), `${name} '${s}' ${p.length}`).toThrow((e:any) => e instanceof TSError && e.message === `${name}: ${what} at index ${i + p.length}`) ;
+                    }
+                }
+            }
+            // the static creators give null
+            t.expect0([TSData.fromBase64String('QUJD!'), TSData.fromBase64URLString('QQ=')]).is([null, null]) ;
         }) ;
 
         group.unary("$uint8ArrayFromHexaString — system Uint8Array.fromHex wiring", async (t) => {
@@ -276,6 +320,7 @@ export const dataGroups = [
             try {
                 (Uint8Array as any).fromHex = (s:string) => new Uint8Array(Buffer.from(s, 'hex')) ;
                 t.expect0(Buffer.from($uint8ArrayFromHexaString('41424344')!).toString()).is('ABCD') ;
+                t.expect2(Buffer.from($uint8ArrayFromHexaString(' 41424344\n')!).toString()).is('ABCD') ; // white spaces removed before
 
                 (Uint8Array as any).fromHex = () => { throw new Error('boom') ; } ;
                 t.expect1($uint8ArrayFromHexaString('41424344')).null() ;   // system function throws -> null
@@ -293,9 +338,6 @@ export const dataGroups = [
 
             // leafInspect on a genuine Uint8Array
             t.expectG(typeof new Uint8Array([1, 2, 3]).leafInspect()).is('string') ;
-
-            // a lone base64 char carries only 6 bits -> not enough for a byte
-            t.expectH($decodeBase64('Q').length).is(0) ;
 
             // $uint8ArrayFromBytes partial-range subarray branch
             t.expect1(Buffer.from($uint8ArrayFromBytes(new Uint8Array([1, 2, 3, 4]), { start:1, end:3 })).toString('hex')).is('0203') ;

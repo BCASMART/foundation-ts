@@ -49,7 +49,7 @@ import { Nullable } from './types';
 import { $asciifs } from './strings';
 import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
 import { $arrayset } from './array';
-import { $declareMethods } from "./object";
+import { $declareMethods, $freeze } from "./object";
 
 /**
  * WARNING: paths functions internalImplementation does not exist on Windows,
@@ -88,7 +88,8 @@ export interface CommonStats {
     writable:boolean ;
 } ;
 
-const DoesNotExistCommonStats:CommonStats = {
+// frozen private model: $commonstats() returns a fresh copy of it each time (callers may modify their result)
+const DoesNotExistCommonStats:Readonly<CommonStats> = $freeze({
     accessedAt:0,
     changedAt:0,
     createdAt:0,
@@ -103,13 +104,13 @@ const DoesNotExistCommonStats:CommonStats = {
     size:0,
     uid:-1,
     writable:false
-}
+}) ;
 
 export function $commonstats(src: Nullable<string>, opts?:Nullable<StatOptions>):CommonStats {
     TSError.assertNotInBrowser('$commonstats') ;
-    if (!$strlen(src)) { return DoesNotExistCommonStats ; }
+    if (!$strlen(src)) { return { ...DoesNotExistCommonStats } ; }
     const stats = statSync(src!, { ...($ok(opts) ? opts! : {}), throwIfNoEntry: false }) ;
-    if (!$ok(stats)) { return DoesNotExistCommonStats ; }
+    if (!$ok(stats)) { return { ...DoesNotExistCommonStats } ; }
     return {
         exists:true,
         uid:stats!.uid,

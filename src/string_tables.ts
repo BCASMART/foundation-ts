@@ -1,4 +1,4 @@
-import { NormativeStringEncoding, StringEncoding } from "./types";
+import { NormativeStringEncoding, Nullable, StringEncoding } from "./types";
 
 /*
     Separation in white spaces and new lines are conform to unicode 4 specifications.
@@ -36,6 +36,8 @@ export const FoundationLeftTrimRegex = new RegExp(`^[${FoundationWhiteSpaces}]+`
 /** @internal */
 export const FoundationRightTrimRegex = new RegExp(`[${FoundationWhiteSpaces}]+$`) ;
 
+// NOTE: the following sets are typed ReadonlySet. A Set cannot be frozen:
+//       they are shared by the whole library and must never be modified.
 /** @internal */
 export const FoundationWhiteSpacesNumberCodeSet:ReadonlySet<number> = _whiteSpacesAsNumberSet(FoundationWhiteSpaces) ;
 /** @internal */
@@ -67,9 +69,10 @@ function _whiteSpaceAsStringSet(reference:string):Set<string> {
     return ret ;
 }
 
+// frozen (the array, its objects and their aliases arrays) at the end of this file
 /** @internal */
-export const FoundationEncodingsAliases:Array<{ name:NormativeStringEncoding, aliases:StringEncoding[]}> = [
-    { name: 'ascii', aliases:['ASCII'] },
+export const FoundationEncodingsAliases:ReadonlyArray<{ readonly name:NormativeStringEncoding, readonly aliases:readonly StringEncoding[]}> = [
+    { name: 'ascii', aliases:['ASCII', 'us-ascii', 'US-ASCII'] },
     { name: 'latin1', aliases:[
         'bin', 'BIN', 'binary', 'BINARY',
         'LATIN1', 'latin-1', 'LATIN-1', 'latin_1', 'LATIN_1',
@@ -93,7 +96,7 @@ export const FoundationEncodingsAliases:Array<{ name:NormativeStringEncoding, al
     { name: 'hex', aliases: [ 'HEX', 'hexa', 'HEXA', 'hexadecimal', 'HEXADECIMAL']}
 ]
 
-function _foundationStringEncodings(definitions:Array<{ name:NormativeStringEncoding, aliases:StringEncoding[]}> ):Map<StringEncoding, NormativeStringEncoding> {
+function _foundationStringEncodings(definitions:ReadonlyArray<{ readonly name:NormativeStringEncoding, readonly aliases:readonly StringEncoding[]}> ):Map<StringEncoding, NormativeStringEncoding> {
     let ret = new Map<StringEncoding, NormativeStringEncoding> ;
     definitions.forEach( d => {
         ret.set(d.name, d.name) ;
@@ -102,11 +105,15 @@ function _foundationStringEncodings(definitions:Array<{ name:NormativeStringEnco
     return ret ;
 }
 
+// typed ReadonlyMap: a Map cannot be frozen, this one is shared and must never be modified
 /** @internal */
-export const FoundationStringEncodingsMap = _foundationStringEncodings(FoundationEncodingsAliases) ;
+export const FoundationStringEncodingsMap:ReadonlyMap<StringEncoding, NormativeStringEncoding> = _foundationStringEncodings(FoundationEncodingsAliases) ;
 
 
-export const FoundationHTMLEncoding:string[] = [
+// internal HTML tables (read for each character by $HTML()) deliberately NOT frozen: V8 reads the elements
+// of a frozen array noticeably slower. ReadonlyArray keeps TypeScript from writing in them
+/** @internal */
+export const FoundationHTMLEncoding:ReadonlyArray<string> = [
     /* 00 */	"", "", "", "", "", "", "", "",
     /* 08 */	"", "\u0009", "\u000a", "\u000b", "\u000c", "\u000d", "\u000e", "\u000f",
     /* 10 */	"", "", "", "", "", "", "", "",
@@ -141,10 +148,75 @@ export const FoundationHTMLEncoding:string[] = [
     /* F8 */ 	"&oslash;", "&ugrave;", "&uacute;", "&ucirc;", "&uuml;", "&yacute;", "&thorn;", "&yuml;"
  ] ;
 
- export const FoundationHTMLStructureEncoding = [...FoundationHTMLEncoding] ;
- FoundationHTMLStructureEncoding[0x22] = '"' ;
- FoundationHTMLStructureEncoding[0x26] = '&' ;
- FoundationHTMLStructureEncoding[0x3c] = '<' ;
- FoundationHTMLStructureEncoding[0x3e] = '>' ;
+ const _htmlStructureEncoding = [...FoundationHTMLEncoding] ;
+ _htmlStructureEncoding[0x22] = '"' ;
+ _htmlStructureEncoding[0x26] = '&' ;
+ _htmlStructureEncoding[0x3c] = '<' ;
+ _htmlStructureEncoding[0x3e] = '>' ;
+ /** @internal */
+ export const FoundationHTMLStructureEncoding:ReadonlyArray<string> = _htmlStructureEncoding ;
+
+ // shared encoding aliases are frozen (plain Object.freeze: this module must stay a leaf without any import of object.ts)
+ FoundationEncodingsAliases.forEach(d => { Object.freeze(d.aliases) ; Object.freeze(d) ; }) ;
+ Object.freeze(FoundationEncodingsAliases) ;
 
  
+
+// ========== hexadecimal and code point helpers =====================
+// They are here (this module has no runtime import) so that any module can use them, even when it is
+// imported alone, without the Number prototype extensions installed by number.ts (which delegates to them)
+const FoundationHexaChars = '0123456789ABCDEF' ;
+const FoundationHexaLowerChars = '0123456789abcdef' ;
+
+// byte -> 2 hex chars, precomputed once for both cases
+const _hexaBytesUpper:string[] = new Array(256) ;
+const _hexaBytesLower:string[] = new Array(256) ;
+for (let i = 0 ; i < 256 ; i++) {
+    _hexaBytesUpper[i] = FoundationHexaChars[i >> 4]      + FoundationHexaChars[i & 0xF] ;
+    _hexaBytesLower[i] = FoundationHexaLowerChars[i >> 4] + FoundationHexaLowerChars[i & 0xF] ;
+}
+// internal tables (for the hot loop of data.ts) deliberately NOT frozen: V8 reads the elements
+// of a frozen array noticeably slower. ReadonlyArray keeps TypeScript from writing in them
+/** @internal */
+export const FoundationHexaBytesUpper:ReadonlyArray<string> = _hexaBytesUpper ;
+/** @internal */
+export const FoundationHexaBytesLower:ReadonlyArray<string> = _hexaBytesLower ;
+
+/** @internal */
+export function __isNewLine(c:number):boolean { return FoundationNewLineNumberCodeSet.has(c) ; }
+/** @internal */
+export function __isWhiteSpace(c:number):boolean { return FoundationWhiteSpacesNumberCodeSet.has(c) ; }
+/** @internal */
+export function __isStrictWhiteSpace(c:number):boolean { return FoundationStricWhiteSpacesNumberCodeSet.has(c) ; }
+
+// value of an hexadecimal digit code point, -1 if c is not one
+/** @internal */
+export function __hexaValue(c:number):number {
+    if (c >= 48 && c < 58)  { return c - 48 ; }
+    if (c >= 65 && c < 71)  { return c - 55 ; }
+    if (c >= 97 && c < 103) { return c - 87 ; }
+    return -1 ;
+}
+
+// __hexN() : n is coerced to uint32 with `>>> 0` (fast, and gives the two's-complement
+// representation for negatives) instead of the full $tounsigned() check
+/** @internal */
+export function __hex1(n:number, toLowerCase?:Nullable<boolean>):string {
+    return (toLowerCase ? FoundationHexaLowerChars : FoundationHexaChars)[(n >>> 0) & 0x0F] ;
+}
+/** @internal */
+export function __hex2(n:number, toLowerCase?:Nullable<boolean>):string {
+    return (toLowerCase ? _hexaBytesLower : _hexaBytesUpper)[(n >>> 0) & 0xFF] ;
+}
+/** @internal */
+export function __hex4(n:number, toLowerCase?:Nullable<boolean>):string {
+    const v = n >>> 0 ;
+    const t = toLowerCase ? _hexaBytesLower : _hexaBytesUpper ;
+    return t[(v >>> 8) & 0xFF] + t[v & 0xFF] ;
+}
+/** @internal */
+export function __hex8(n:number, toLowerCase?:Nullable<boolean>):string {
+    const v = n >>> 0 ;
+    const t = toLowerCase ? _hexaBytesLower : _hexaBytesUpper ;
+    return t[(v >>> 24) & 0xFF] + t[(v >>> 16) & 0xFF] + t[(v >>> 8) & 0xFF] + t[v & 0xFF] ;
+}

@@ -1,13 +1,14 @@
-import { ServerResponse } from "http" ; // NOSONAR: no 'node:' prefix for webpack 5
+import { IncomingMessage, ServerResponse } from "http" ; // NOSONAR: no 'node:' prefix for webpack 5
 
 import { $keys, $string } from "./commons";
-import { $defined, $ftrim, $isfunction, $isproperty, $issafekey, $isstring, $length, $ok, $strlen, $valueorundefine } from "./core";
+import { $defined, $ftrim, $isarray, $isfunction, $isproperty, $issafekey, $isstring, $length, $ok, $strlen, $value, $valueorundefine } from "./core";
+import { __hex4 } from "./string_tables";
 import { TSCharset } from "./tscharset";
 import { TSError } from "./tserrors";
 import { TSLeafOptionalNode, TSNode, TSParser, TSParserOptions, isLeafParserType } from "./tsparser";
 import { Resp, Verb } from "./tsrequest";
 import { TSServerLogger, TSServerLogType } from "./tsserver";
-import { TSEndPoint, TSEndPointController, TSEndPointsDefinitionDictionary, TSEndpointsDefinition, TSServerErrorCodes, TSServerRequest, TSServerResponse } from "./tsserver_types";
+import { TSEndPoint, TSEndPointController, TSEndPointsDefinitionDictionary, TSEndpointsDefinition, TSServerAfterHook, TSServerBeforeHook, TSServerErrorCodes, TSServerRequest, TSServerResponse } from "./tsserver_types";
 import { Nullable, TSDictionary } from "./types";
 import { $inspect, $jsonparse, $logterm, $readStreamBuffer } from "./utils";
 
@@ -85,7 +86,7 @@ export class TSServerEndPoint {
         return ret ;
     }
 
-    public async execute(req: TSServerRequest, res: ServerResponse, logme?:boolean):Promise<void> {
+    public async execute(req: TSServerRequest, res: ServerResponse, logme?:boolean, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
         const manager = this._managers.get(req.method) ;
         if (!$ok(manager)) { 
            TSError.throw(`Method '${req.method}' not implemented on url '${req.url.pathname}'`, Resp.NotImplemented, {
@@ -95,9 +96,27 @@ export class TSServerEndPoint {
             }) ; 
         }
         if (logme) { await this._logger?.(TSServerLogType.Developer, manager.developerDesc(req.url.pathname), undefined, req.message); }
-        await manager!.execute(req, res, logme) ;
+        await manager!.execute(req, res, logme, hooks) ;
     }
+}
 
+/** 
+ * @internal 
+ * the global hooks of the server, and the server functions used when an end point has hooks
+ */
+export interface TSServerRequestHooks {
+    before:TSServerBeforeHook[] ;
+    after:TSServerAfterHook[] ;
+    sendError:(e:any, req:IncomingMessage, res:ServerResponse) => Promise<void> ;
+    logError:(message:string, req:IncomingMessage) => Promise<void> ;
+}
+
+/** @internal */
+export function __serverHooks<T>(fn:string, hooks:Nullable<T|T[]>):T[] {
+    if (!$ok(hooks)) { return [] ; }
+    const ret = ($isarray(hooks) ? [...hooks as T[]] : [hooks]) as T[] ;
+    if (ret.some(h => !$isfunction(h))) { TSError.throw(`${fn}: hooks must be functions`, { hooks:hooks }) ; }
+    return ret ;
 }
 
 /** @internal */
@@ -165,6 +184,8 @@ class TSServerEndPointManager {
     private readonly _responseParser?:TSParser ;
     private readonly _context:TSDictionary|undefined ;
     private readonly _logger: TSServerLogger|undefined;
+    private readonly _before:TSServerBeforeHook[] ;
+    private readonly _after:TSServerAfterHook[] ;
 
     static readonly __textMimes = [
         'application/json',
@@ -187,17 +208,63 @@ class TSServerEndPointManager {
         this._method = m ;
         this._context = $valueorundefine(ep.context) ;
         this._logger = logger;
+        const hooksFn = `TSServerEndPointManager.constructor() : end points path '${errorOptions.path}'` ;
+        this._before = __serverHooks(hooksFn, ep.before) ;
+        this._after = __serverHooks(hooksFn, ep.after) ;
     }
 
     public developerDesc(msg:string):string { return `${this._method}:${$string(msg)} [queryParser:${$ok(this._queryParser)}, bodyParser:${$ok(this._bodyParser)}, responseParser:${$ok(this._responseParser)}]` ; }
     
-    public async execute(req: TSServerRequest, res: ServerResponse, logme?:boolean):Promise<void> {
+    public async execute(req: TSServerRequest, res: ServerResponse, logme?:boolean, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
+        const before = [...$value(hooks?.before, []), ...this._before] ;
+        const after = [...this._after, ...$value(hooks?.after, [])] ;
+        const resp = new TSServerResponse(res, this._responseParser) ;
+        // without any hook, the request is processed as before: the errors are sent by the server
+        // and the controller receives the end point context itself
+        if (!before.length && !after.length) { return this._process(req, resp, this._context, logme) ; }
+
+        const context:TSDictionary = { ...this._context } ; // the per request context
+        let error:any = undefined ;
+        try {
+            if (await this._runBeforeHooks(before, req, resp, context)) { await this._process(req, resp, context, logme) ; }
+        }
+        catch (e) {
+            error = e ;
+            await _sendHookedError(e, req, res, hooks) ;
+        }
+        await this._runAfterHooks(after, req, resp, context, error, hooks) ;
+        if ($ok(error) && !$isfunction(hooks?.sendError)) { throw error ; } // no server to send it
+    }
+
+    private async _process(req: TSServerRequest, resp:TSServerResponse, context:TSDictionary|undefined, logme?:boolean):Promise<void> {
         if ($ok(this._queryParser)) { await this._parseQuery(this._queryParser, req, logme) ; }
         if ($ok(this._bodyParser)) { await this._parseBody(this._bodyParser, req, logme) ; }
 
         await this._debug(logme, req, 'calling internal controller') ; 
-        await this._controller(req, new TSServerResponse(res, this._responseParser), this._context) ; // QUESTION: this method may also throw, so get the stack in the info ?
+        await this._controller(req, resp, context) ; // QUESTION: this method may also throw, so get the stack in the info ?
         await this._debug(logme, req, 'resumed from internal controller') ;
+    }
+
+    // returns false if a before hook did stop the processing
+    private async _runBeforeHooks(before:TSServerBeforeHook[], req: TSServerRequest, resp:TSServerResponse, context:TSDictionary):Promise<boolean> {
+        for (const hook of before) {
+            const goOn = await hook(req, resp, context) ; // NOSONAR: sequential by design
+            if (goOn === false || _responseStarted(resp.response)) {
+                if (!_responseStarted(resp.response)) { resp.returnEmpty(Resp.Forbidden) ; }
+                return false ;
+            }
+        }
+        return true ;
+    }
+
+    // the after hooks errors are logged: they never change the response
+    private async _runAfterHooks(after:TSServerAfterHook[], req: TSServerRequest, resp:TSServerResponse, context:TSDictionary, error:any, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
+        for (const hook of after) {
+            try { await hook(req, resp, context, error) ; } // NOSONAR: sequential by design
+            catch (e:any) { 
+                await _logHookError(`after hook of ${this._method} '${req.url.pathname}' did fail: ${$string(e?.message ?? e)}`, req, hooks) ; // NOSONAR: sequential by design
+            }
+        }
     }
 
     private async _parseQuery(parser:TSParser, req: TSServerRequest, logme?:boolean) {
@@ -436,7 +503,7 @@ function _startsWithUri(path:string, uri:string):boolean
 { return path.length >= uri.length && path.slice(0, uri.length).toLowerCase() === uri ; }
 
 function _isLetter(c:string):boolean { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ; }
-function _hex(c:string):string { return c.codePointAt(0)!.toHex4() ; }
+function _hex(c:string):string { return __hex4(c.codePointAt(0)!) ; }
 
 interface TSPathToken {
     name:string ;
@@ -460,6 +527,25 @@ function _defineParser(node:Nullable<TSNode>, instanceVar:string, errorOptions:T
         return parser ;
     }
     return undefined ;
+}
+
+function _responseStarted(res:ServerResponse):boolean { return res.headersSent || res.writableEnded ; }
+
+// an error is sent by the server, unless the response was already started (it is then only ended)
+async function _sendHookedError(e:any, req:TSServerRequest, res:ServerResponse, hooks?:Nullable<TSServerRequestHooks>) {
+    if (!$isfunction(hooks?.sendError)) { return ; }
+    if (_responseStarted(res)) {
+        await _logHookError(`error after the response was started on '${req.url.pathname}': ${$string(e?.message ?? e)}`, req, hooks) ;
+        if (!res.writableEnded) { res.end() ; }
+        return ;
+    }
+    try { await hooks!.sendError(e, req.message, res) ; }
+    catch { if (!res.writableEnded) { res.end() ; } } // eg. an external logger which throws
+}
+
+async function _logHookError(message:string, req:TSServerRequest, hooks?:Nullable<TSServerRequestHooks>) {
+    try { await hooks?.logError(message, req.message) ; }
+    catch { /* a failing logger must not break the response */ }
 }
 
 function _logme(_:TSServerRequest, item:string, value:any = undefined) {

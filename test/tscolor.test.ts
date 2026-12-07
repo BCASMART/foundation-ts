@@ -1,5 +1,6 @@
 import { $round } from '../src/number';
 import { TSColor, TSColorSpace, TSToGrayScaleMode } from '../src/tscolor';
+import { TSParser } from '../src/tsparser';
 import { TSTest } from '../src/tstester';
 import { $inspect } from '../src/utils';
 import { Ascending, Descending, Same, uint8 } from '../src/types';
@@ -607,7 +608,7 @@ TSTest.group("TSColor — color caches (1.8.14)", async (group) => {
             ['f80c', null], ['#', null], ['##fff', null], ['#ff', null], ['#fffff', null], ['#fffffff', null],
             ['#fffffffff', null], ['fffffffff', null], ['#ggg', null], ['#GGG', null], ['#ff 800', null],
             ['# f80', null], ['+f80', null], ['-f80', null], ['0xf80', null], ['#\uff10\uff10\uff10', null],
-            ['#f8\u00e9', null], ['#f80\u200b', '#ff8800'], ['#f80\u0000', null], ['rgb(255,136,0)', null],
+            ['#f8\u00e9', null], ['#f80\u200b', '#ff8800'], ['#f80\u0000', null], ['rgb(255,136,0)', '#ff8800'],
         ] ;
         const results = table.map(([s]) => { const c = TSColor.fromString(s) ; return c === null ? null : (c.name.length ? c.name : c.toString()) ; }) ;
         t.expect0(results).is(table.map(([, r]) => r)) ;
@@ -616,6 +617,52 @@ TSTest.group("TSColor — color caches (1.8.14)", async (group) => {
         t.expect2(TSColor.fromString('#0ff')).strictis(TSColor.rgb('cyan')) ;
         t.expect3(TSColor.rgb('\n FF8800CC\t')).strictis(TSColor.rgb(255, 136, 0, 204)) ;
         t.expect4(TSColor.fromString('#ff8800cc')!.alpha).is(204) ;
+    }) ;
+}),
+
+TSTest.group("TSColor — CSS rgb(), rgba(), hsl() and hsla() notations (1.8.15)", async (group) => {
+    group.unary('fromString() reads the legacy and modern syntaxes (values computed by Chromium, Firefox and WebKit)', async (t) => {
+        const table:[string, number[]|null][] = [
+            ['rgb(255, 0, 0)', [255,0,0,255]], ['rgba(255,0,0,0.5)', [255,0,0,128]], [' RGB( 10 , 20 , 30 )\t', [10,20,30,255]],
+            ['rgb(255 0 0 / 50%)', [255,0,0,128]], ['rgb(100%, 50%, 0%)', [255,128,0,255]], ['rgb(50% 128 0)', [128,128,0,255]],
+            ['rgb(300, -20, 127.5)', [255,0,128,255]], ['rgba(1,2,3)', [1,2,3,255]], ['rgb(1 2 3 / .3)', [1,2,3,77]],
+            ['rgb(1 2 3 / 150%)', [1,2,3,255]], ['rgb(1 2 3 / -1)', [1,2,3,0]], ['rgb(1e2 1.5e1 +3)', [100,15,3,255]],
+            ['hsl(120, 100%, 50%)', [0,255,0,255]], ['hsla(120,100%,50%,.3)', [0,255,0,77]], ['hsl(120deg 100% 50% / 0.3)', [0,255,0,77]],
+            ['hsl(120 100 50)', [0,255,0,255]], ['HSL(0.5turn 100% 50%)', [0,255,255,255]], ['hsl(3.14159rad 100% 50%)', [0,255,255,255]],
+            ['hsl(200grad 100% 50%)', [0,255,255,255]], ['hsl(-120 100% 50%)', [0,0,255,255]], ['hsl(480 100% 25%)', [0,128,0,255]],
+            ['hsl(17 63% 41%)', [170,76,39,255]], ['hsl(210 30% 70% / 40%)', [156,179,201,102]], ['hsl(120 120% 50%)', [0,255,0,255]],
+            ['hsl(120 100% 120%)', [255,255,255,255]], ['hsla(240, 100%, 50%)', [0,0,255,255]],
+            // refused forms
+            ['rgb(50%, 128, 0)', null], ['rgb(1,2,3 / 0.5)', null], ['rgb(1 2, 3)', null], ['rgb(1, 2, 3,)', null], ['rgb(1 2)', null],
+            ['rgb(1 2 3 4)', null], ['rgb (1,2,3)', null], ['rgb(1. 2 3)', null], ['rgb(1deg 2 3)', null], ['rgb(none 2 3)', null],
+            ['rgb(calc(1) 2 3)', null], ['rgb(1 2 3', null], ['hsl(120, 100, 50)', null], ['hsl(120% 100% 50%)', null],
+            ['hsl(120 100% 50% /)', null], ['hwb(120 0% 0%)', null],
+        ] ;
+        const results = table.map(([s]) => { const c = TSColor.fromString(s) ; return c === null ? null : [c.red, c.green, c.blue, c.alpha] ; }) ;
+        t.expect0(results).is(table.map(([, r]) => r)) ;
+        t.expect1(TSColor.fromString('rgb(0 255 255)')).strictis(TSColor.rgb('cyan')) ; // the permanent named color
+    }) ;
+
+    group.unary('TSColor.hsl() factory and the TSParser color type', async (t) => {
+        const black = TSColor.rgb(0, 0, 0) ;
+        t.expect0(TSColor.hsl(120, 100, 50)).strictis(TSColor.rgb('lime')) ;
+        t.expect1(TSColor.hsl(377, 63, 41, 204).toString()).is('rgba(170,76,39,0.8)') ;
+        t.expect2(TSColor.hsl(0, 100, -5)).strictis(black) ; // clamped lightness
+        t.expect3([TSColor.hsl(NaN, 50, 50), TSColor.hsl(0, 50, 50, Infinity)].every(c => c === black)).true() ;
+        t.expect4(TSColor.hsl(0, 100, 50, null).alpha).is(255) ;
+        // round trip through the rounded hsl() output : within 5 for each channel (exact with unrounded HSL values)
+        let maxDelta = 0 ;
+        for (let v = 0 ; v < 0x1000000 ; v += 4099) {
+            const c = TSColor.rgb(v >> 16, (v >> 8) & 0xff, v & 0xff) ;
+            const [h, s, l] = c.hsl() ;
+            const back = TSColor.hsl(h, s, l) ;
+            maxDelta = Math.max(maxDelta, Math.abs(back.red - c.red), Math.abs(back.green - c.green), Math.abs(back.blue - c.blue)) ;
+        }
+        t.expect5(maxDelta).lte(5) ;
+        const parser = TSParser.define({ _mandatory:true, c:'color' })! ;
+        t.expect6(parser.interpret({ c:'rgb(255 0 0 / 50%)' }).c).strictis(TSColor.rgb(255, 0, 0, 128)) ;
+        t.expect7(parser.validate({ c:' hsla(120, 100%, 50%, 1) ' })).true() ;
+        t.expect8(parser.validate({ c:'hwb(120 0% 0%)' })).false() ;
     }) ;
 }),
 

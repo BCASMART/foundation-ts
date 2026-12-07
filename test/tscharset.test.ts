@@ -46,6 +46,7 @@ export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group
         t.expect7(TSCharset.allCharsetNames().includes("utf8")).true() ;
         t.expect8(TSCharset.allCharsetNames().length).gt(10) ;
         t.expect9(TSCharset.systemCharset().name.length).gt(0) ;
+        t.expectA([TSCharset.charset("us-ascii"), TSCharset.charset("US-ASCII"), $charset("us-ascii")]).is([ascii, ascii, ascii]) ;
     }) ;
 
     group.unary("TSCharset — charset() and encoding() of non strings (1.8.14)", async(t) => {
@@ -100,8 +101,10 @@ export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group
         t.expect1(latin1.stringFromBytes(latin1.stringToBytes(latin1Text))).is(latin1Text) ;
         // latin1 keeps one byte per char
         t.expect2(latin1.stringToBytes(latin1Text).length).is(latin1Text.length) ;
-        // ascii masks the high bit (é 0xE9 -> 0x69 'i')
-        t.expect3(ascii.stringFromBytes(ascii.stringToBytes("é"))).is("i") ;
+        // the characters beyond U+007F are dropped (1.8.15: é and € gave their latin1 bytes 0xE9 and 0xAC):
+        // an astral character (a surrogate pair) or a lone surrogate is dropped as one character
+        const dropped = ["aé€b", "a😀b", "a\uD83Db", "a\uDE00b"].map(s => [Array.from(ascii.stringToBytes(s)), Array.from(ascii.uint8ArrayFromString(s))]) ;
+        t.expect3(dropped).is(Array(4).fill([[0x61, 0x62], [0x61, 0x62]])) ;
     }) ;
 
     group.unary("TSLoadedCharset (Windows-1252 / MacRoman): round-trip + drop of unmapped chars", async(t) => {
@@ -232,20 +235,44 @@ export const charsetGroups = TSTest.group("TSCharset & $charset()", async (group
         t.expectA(enc('hex', '0aff')).is([true, -1, [0x0A, 0xFF]]) ;
         t.expectB(enc('hex', '0af')).is([false, 2, null]) ;            // an odd number of digits
         t.expectC(enc('hex', '0x')).is([false, 1, null]) ;
+        t.expectR([enc('hex', '\t0aff\r\n'), enc('hex', '0a ff'), enc('hex', '  ')]).is([[true, -1, [0x0A, 0xFF]], [false, 2, null], [true, -1, []]]) ; // white spaces only at the ends
+        t.expectS([C('hex').unencodableIndex('zz 0a\nzz', 2, 6), Array.from(C('hex').strictStringToBytes('zz 0a\nzz', 2, 6)!), C('hex').unencodableIndex('zz 0 a', 2)]).is([-1, [0x0A], 4]) ; // the ends of the range
         t.expectD(enc('base64', 'QUJD\nREVG')).is([true, -1, [0x41, 0x42, 0x43, 0x44, 0x45, 0x46]]) ; // spaces are ignored, like Buffer does
         t.expectE(enc('base64', 'QUI=')).is([true, -1, [0x41, 0x42]]) ;
         t.expectF(enc('base64', 'QU=B')).is([false, 3, null]) ;        // nothing but '=' after the padding
         t.expectG(enc('base64', 'Q')).is([false, 0, null]) ;           // a single character cannot give a byte
-        t.expectH(enc('base64url', 'QU+/')).is([false, 2, null]) ;
+        t.expectH(enc('base64url', 'QU+/')).is([true, -1, [0x41, 0x4F, 0xBF]]) ; // both alphabets, like $decodeBase64()
+        t.expectQ(enc('base64', 'QUJD==')).is([false, 5, null]) ;     // a wrong padding
         t.expectI(enc('base64url', 'QU-_')).is([true, -1, [0x41, 0x4F, 0xBF]]) ;
         t.expectJ(C('latin1').canEncode('a€b', 0, 1)).true() ;         // the range is used
         t.expectK(C('latin1').unencodableIndex('a€b€', 2)).is(3) ;
+        // latin1 (binary) ranges, in UTF-16 code units: an astral character or a lone surrogate is found at its first unit
+        const L = TSCharset.binaryCharset() ;
+        t.expectP([L.unencodableIndex('éé😀€', 1, 2), L.unencodableIndex('éé😀€', 1), L.unencodableIndex('a😀', 0, 2), L.unencodableIndex('a€', 5), L.unencodableIndex('ab\uDC00', 1, 3)]).is([-1, 2, 1, -1, 2]) ;
         // a loaded charset drops a missing character: between U+0000 and U+00FF, it used to give a 0 byte
         t.expectL(Array.from(ansi.stringToBytes('a\u0081b'))).is([0x61, 0x62]) ;
         t.expectM(Array.from(C('mac').stringToBytes('¤'))).is([]) ;
         t.expectN(Array.from(ansi.stringToBytes('\u0000'))).is([0]) ; // U+0000 is in the charset
         // the lenient conversion of the other charsets is unchanged
         t.expectO(Array.from(latin1.stringToBytes('€'))).is([0xAC]) ;
+    }) ;
+
+    group.unary("hex and base64 stringToBytes() throw on an invalid text (1.8.15)", async(t) => {
+        const C = (n:string) => TSCharset.charset(n)! ;
+        const thrown = (m:string) => (e:any) => e instanceof TSError && e.message === `TSCharset.stringToBytes(): ${m}` ;
+        t.expect0(() => C('hex').stringToBytes('41zz42')).toThrow(thrown("invalid hexadecimal character 'z' at index 2")) ;
+        t.expect1(() => C('hex').stringToBytes('414')).toThrow(thrown('odd number of hexadecimal digits')) ;
+        t.expect2(Array.from(C('hex').stringToBytes('zz4142zz', 2, 6))).is([0x41, 0x42]) ;   // only the range is decoded
+        t.expect3(() => C('hex').stringToBytes('zz41z2', 2)).toThrow(thrown("invalid hexadecimal character 'z' at index 4")) ;
+        t.expect4(() => C('base64').stringToBytes('QUJD!!RA==')).toThrow(thrown("invalid base64 character '!' at index 4")) ;
+        t.expect5(() => C('base64url').stringToBytes('!!QU.D', 2)).toThrow(thrown("invalid base64 character '.' at index 4")) ;
+        t.expect6(Array.from(C('base64').stringToBytes('!QUJD!', 1, 5))).is([0x41, 0x42, 0x43]) ;
+        t.expect7(() => C('hex').stringToBytes('41'.repeat(100) + 'z1')).toThrow(thrown("invalid hexadecimal character 'z' at index 200")) ; // native codec under Node
+        // the white spaces at the ends of the range are ignored, the indexes stay the ones of the source
+        t.expect8([' 4142', '4142 ', '\t4142\r\n', 'zz 4142\tzz'].map((s, i) => Array.from(C('hex').stringToBytes(s, i === 3 ? 2 : 0, i === 3 ? 8 : s.length)))).is(Array(4).fill([0x41, 0x42])) ;
+        t.expect9(() => C('hex').stringToBytes('41 42')).toThrow(thrown("invalid hexadecimal character ' ' at index 2")) ;
+        t.expectA(() => C('hex').stringToBytes('zz 4z ', 2)).toThrow(thrown("invalid hexadecimal character 'z' at index 4")) ;
+        t.expectB([Array.from(C('hex').stringToBytes('  ')), C('hex').stringToBytes('\n' + '41'.repeat(100) + ' ').length]).is([[], 100]) ; // native codec under Node
     }) ;
 
     group.unary("strict decoding (bytes -> string): canDecode(), undecodableIndex(), strictStringFromBytes()", async(t) => {

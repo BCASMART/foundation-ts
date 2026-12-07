@@ -1,5 +1,6 @@
 import { $string, $keys } from "./commons";
 import { $ftrim, $isnumber, $isstring, $isunsigned, $ok, $round, $strlen } from "./core";
+import { __hex1, __hex2 } from "./string_tables";
 import { $equal, $numcompare } from "./compare";
 import { TSCache } from "./tscache";
 import { TSError } from "./tserrors";
@@ -94,6 +95,11 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         if (_charCode(s, 0) !== 0x23) {
             const named = TSColor._namedColors().get(_lowerCaseColorString(s)) ;
             if (named !== undefined) { return named ; }
+            // since 1.8.15, the CSS functional notations rgb(), rgba(), hsl() and hsla() (see _parseCSSColorFunction())
+            if (_charCode(s, s.length - 1) === 0x29) { // ')'
+                const fpacked = _parseCSSColorFunction(_lowerCaseColorString(s)) ;
+                return fpacked < 0 ? null : TSColor._rgbColorFromPacked(fpacked) ;
+            }
         }
         // a hex string is parsed (in upper or lower case), then found by its key (the spellings of a color are not keys)
         const packed = _parseHexColor(s) ;
@@ -144,6 +150,17 @@ export class TSColor implements TSObject, TSLeafInspect, TSClone<TSColor> {
         opacity = _defaultOpacity(opacity) ;
         if (!_allFinite(r, g, b, opacity)) { return TSColor.rgb(0,0,0) ; } // the RGB black
         return TSColor.rgb(_toByte(_component(r)), _toByte(_component(g)), _toByte(_component(b)), _toByte(_component(opacity))) ;
+    }
+
+    // Since 1.8.15, an RGB color from its HSL definition, in the units of the hsl() instance method: h in degrees
+    // (any finite value, taken modulo 360), s and l in [0, 100]. alpha is a byte in [0, 255] like the A of
+    // rgb(R, G, B, A) (absent, null or undefined: 255, opaque). It follows the rule of rgb(R, G, B, A) : a parameter
+    // which is not a finite number gives the RGB black, the finite values out of range are clamped. The channels are
+    // computed with the CSS Color 4 algorithm and rounded to the nearest byte.
+    public static hsl(h:number, s:number, l:number, alpha?:Nullable<number>):TSColor {
+        const A = $ok(alpha) ? alpha! : 0xFF ;
+        if (!_allFinite(h, s, l, A)) { return TSColor.rgb(0,0,0) ; } // the RGB black
+        return TSColor._rgbColorFromPacked(_hslToPacked(h, s / 100, l / 100, _channelByte(A))) ;
     }
     
     public static cmyk(C:number,M:number,Y:number,K:number, opacity?:number):TSColor {
@@ -884,6 +901,121 @@ function _lowerCaseColorString(s:string):string {
     return s ;
 }
 
+// Since 1.8.15, the CSS Color 4 functional notations rgb(), rgba(), hsl() and hsla() (rgba and hsla are aliases
+// of rgb and hsl, the alpha is optional in all of them), in the legacy syntax (comma separated values, the 3 RGB
+// channels of the same kind) or the modern one (space separated values, numbers and percentages may be mixed,
+// optional '/ alpha'). RGB channels : numbers (0 to 255) or percentages, alpha : number (0 to 1) or percentage,
+// hue : number (degrees) or angle (deg, rad, grad, turn), saturation and lightness : percentages (or numbers
+// meaning percentages in the modern syntax only). Out of range values are clamped, the channels rounded.
+// The none keyword, calc() and the other color functions are not read. s is in lower case and ends with ')'.
+// Returns the packed bytes (see _packRGBA()) or -1 for a string which is not one of these notations.
+function _parseCSSColorFunction(s:string):number {
+    const open = s.indexOf('(') ;
+    const name = s.slice(0, Math.max(open, 0)) ;
+    const isRGB = name === 'rgb' || name === 'rgba' ;
+    if (!isRGB && name !== 'hsl' && name !== 'hsla') { return -1 ; }
+    const tokens = _cssTokens(s.slice(open + 1, -1)) ;
+    const legacy = tokens[1] === ',' ;
+    const args = legacy ? _cssLegacyArguments(tokens) : _cssModernArguments(tokens) ;
+    if (!args) { return -1 ; }
+    const values = args.map(_cssValue) ;
+    if (values.includes(null)) { return -1 ; }
+    const alpha = _cssAlpha(values[3]) ;
+    if (alpha < 0) { return -1 ; }
+    return isRGB ? _cssRGBPacked(values as _CSSValue[], legacy, alpha as uint8) : _cssHSLPacked(values as _CSSValue[], legacy, alpha as uint8) ;
+}
+
+// a CSS number and its unit ('' for none)
+type _CSSValue = [number, string] ;
+
+// the arguments of a CSS function, split on the white spaces, ',' and '/' (which are kept as tokens)
+function _cssTokens(s:string):string[] {
+    const tokens:string[] = [] ;
+    let start = -1 ;
+    for (let i = 0 ; i <= s.length ; i++) {
+        const c = i < s.length ? _charCode(s, i) : 0x20 ;
+        const isSeparator = c === 0x2c || c === 0x2f ; // ',' or '/'
+        if (isSeparator || _isCSSWhiteSpace(c)) {
+            if (start >= 0) { tokens.push(s.slice(start, i)) ; start = -1 ; }
+            if (isSeparator) { tokens.push(s.charAt(i)) ; }
+        }
+        else if (start < 0) { start = i ; }
+    }
+    return tokens ;
+}
+
+function _isCSSWhiteSpace(c:number):boolean { return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ; }
+
+// 'a, b, c' or 'a, b, c, alpha' : the 3 or 4 values, or null
+function _cssLegacyArguments(tokens:string[]):Nullable<string[]> {
+    if (tokens.length !== 5 && tokens.length !== 7) { return null ; }
+    const values:string[] = [] ;
+    for (let i = 0 ; i < tokens.length ; i += 2) {
+        if (i > 0 && tokens[i - 1] !== ',') { return null ; }
+        values.push(tokens[i]) ;
+    }
+    return values ;
+}
+
+// 'a b c' or 'a b c / alpha' : the 3 or 4 values, or null
+function _cssModernArguments(tokens:string[]):Nullable<string[]> {
+    if (tokens.length === 3) { return tokens ; }
+    return tokens.length === 5 && tokens[3] === '/' ? [tokens[0], tokens[1], tokens[2], tokens[4]] : null ;
+}
+
+// 'grad' is before 'rad' since it ends with it
+const __cssUnits = ['%', 'deg', 'grad', 'rad', 'turn'] ;
+// a CSS number : no super-linear backtracking (the alternatives and the optional parts begin with distinct chars)
+const __cssNumberRegex = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/ ;
+const __cssHueFactors:Record<string, number> = { '':1, deg:1, grad:0.9, rad:180 / Math.PI, turn:360 } ;
+
+function _cssValue(token:string):Nullable<_CSSValue> {
+    const unit = __cssUnits.find(u => token.endsWith(u)) ?? '' ;
+    const num = token.slice(0, token.length - unit.length) ;
+    return __cssNumberRegex.test(num) ? [Number(num), unit] : null ;
+}
+
+// the alpha byte (255 when absent) or -1 for a bad unit
+function _cssAlpha(v:Nullable<_CSSValue>):number {
+    if (!v) { return 0xFF ; }
+    if (v[1] === '%') { return _toByte(v[0] / 100) ; }
+    return v[1] === '' ? _toByte(v[0]) : -1 ;
+}
+
+function _cssRGBPacked(values:_CSSValue[], legacy:boolean, A:uint8):number {
+    const [r, g, b] = values ;
+    if (legacy && (g[1] !== r[1] || b[1] !== r[1])) { return -1 ; } // the legacy syntax does not mix numbers and percentages
+    if (!_isCSSChannel(r) || !_isCSSChannel(g) || !_isCSSChannel(b)) { return -1 ; }
+    return _packRGBA(_cssChannel(r), _cssChannel(g), _cssChannel(b), A) ;
+}
+
+function _isCSSChannel(v:_CSSValue):boolean { return v[1] === '' || v[1] === '%' ; }
+function _cssChannel(v:_CSSValue):uint8 { return _channelByte(v[1] === '%' ? v[0] * 255 / 100 : v[0]) ; }
+
+function _cssHSLPacked(values:_CSSValue[], legacy:boolean, A:uint8):number {
+    const [h, s, l] = values ;
+    const factor = __cssHueFactors[h[1]] ;
+    if (factor === undefined || !_isCSSPercent(s, legacy) || !_isCSSPercent(l, legacy)) { return -1 ; }
+    const hue = h[0] * factor ;
+    return _hslToPacked(Number.isFinite(hue) ? hue : 0, s[0] / 100, l[0] / 100, A) ;
+}
+
+function _isCSSPercent(v:_CSSValue, legacy:boolean):boolean { return v[1] === '%' || (!legacy && v[1] === '') ; }
+
+// HSL to packed RGBA bytes (see _packRGBA()) with the CSS Color 4 algorithm : h in degrees (finite),
+// s and l in [0, 1] (clamped), the channels rounded to the nearest byte
+function _hslToPacked(h:number, s:number, l:number, A:uint8):number {
+    h = ((h % 360) + 360) % 360 ;
+    s = _component(s) ;
+    l = _component(l) ;
+    const a = s * Math.min(l, 1 - l) ;
+    const f = (n:number):uint8 => {
+        const k = (n + h / 30) % 12 ;
+        return _channelByte(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))) ;
+    } ;
+    return _packRGBA(f(0), f(8), f(4), A) ;
+}
+
 function _isShortRGB(R:uint8, G:uint8, B:uint8) {
     return (R >> 4 & 0x0f) === (R & 0x0f) && 
            (G >> 4 & 0x0f) === (G & 0x0f) &&
@@ -892,14 +1024,14 @@ function _isShortRGB(R:uint8, G:uint8, B:uint8) {
 
 function _colorToShortCSS(R:uint8, G:uint8, B:uint8, uppercase?:Nullable<boolean>):string {
     const lc = !uppercase ;
-    return `#${R.toHex1(lc)}${G.toHex1(lc)}${B.toHex1(lc)}` ;
+    return `#${__hex1(R, lc)}${__hex1(G, lc)}${__hex1(B, lc)}` ;
 }
 export type TSColorConstructor = new (colorSpace:TSColorSpace, channels:number[], alpha:number, name?:string) => TSColor;
 
 function _colorToStandardCSS(R:uint8, G:uint8, B:uint8, A?:Nullable<uint8>, uppercase?:Nullable<boolean>):string {
     const lc = !uppercase ;
-    return $ok(A) ? `#${R.toHex2(lc)}${G.toHex2(lc)}${B.toHex2(lc)}${A!.toHex2(lc)}`
-                  : `#${R.toHex2(lc)}${G.toHex2(lc)}${B.toHex2(lc)}`
+    return $ok(A) ? `#${__hex2(R, lc)}${__hex2(G, lc)}${__hex2(B, lc)}${__hex2(A!, lc)}`
+                  : `#${__hex2(R, lc)}${__hex2(G, lc)}${__hex2(B, lc)}`
 }
 
 function _component(x:number):number { return Number.isNaN(x) ? 0 : Math.min(1, Math.max(0, x)) ; }

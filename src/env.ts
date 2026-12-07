@@ -3,7 +3,8 @@ import { $string, $toint, $unsigned } from "./commons";
 import { $count, $defined, $ftrim, $isarray, $isnumber, $issafekey, $isstring, $ok, $strlen, $value, $valueornull, __isURL } from "./core";
 import { DefaultsConfigurationOptions } from "./tsdefaults";
 import { $exit, $logheader, $logterm } from "./utils";
-import { $ascii, $lines, $normspaces } from "./strings";
+import { $ascii, $lines, $normspaces, $rtrim } from "./strings";
+import { __hex4, __hexaValue, __isStrictWhiteSpace } from "./string_tables";
 import { $charset } from "./tscharset";
 import { TSExtendedLeafNode, TSLeafNode, TSObjectNode, TSParser, TSParserActionContext } from "./tsparser";
 import { TSError } from "./tserrors";
@@ -103,7 +104,7 @@ class EnvMergeBackup {
 // returns false if one line is not valid
 function _interpretEnvLines(lines:string[], ret:TSDictionary, unary:Nullable<TSDictionary>, backup:Nullable<EnvMergeBackup>, ctx:EnvParsingContext):boolean {
     for (let i = 0, n = lines.length ; i < n ; i++) {
-        const [key, value] = _interpretEnvLine(ret, lines[i].rtrim(), i + 1, ctx) ;
+        const [key, value] = _interpretEnvLine(ret, $rtrim(lines[i]), i + 1, ctx) ;
         if (key === 'void') { continue ; }
         if (!key.length) { return false ; }
         if (!$issafekey(key)) { continue ; } // '__proto__', 'constructor' and 'prototype' are ignored
@@ -473,7 +474,7 @@ enum EnvValueState {
 function _envUpper(c:number):unichar { return (c & 0x00df) as unichar ; }
 function _envIsLetter(c:number) { c = _envUpper(c) ; return c >= _ENV_A && c <= _ENV_Z ; }
 function _envIsVarChar(c:number) { return c === _ENV_UNDERSCORE || _envIsLetter(c) || (c >= _ENV_ZERO && c <= _ENV_NINE) ; }
-function _envIsSpace(c:number) { return c.isStrictWhiteSpace() ; }
+function _envIsSpace(c:number) { return __isStrictWhiteSpace(c) ; }
 
 // parses one line of a .env file. All the parsing methods return false on error
 class EnvLineParser {
@@ -620,7 +621,7 @@ class EnvLineParser {
     }
 
     private _unicodeChar(c:number):boolean {
-        const hexa = c.hexaValue() ;
+        const hexa = __hexaValue(c) ;
         if (hexa < 0) { return this._badchar(this.p, String.raw`\u[${this.us}]`) ; }
         this.uc = (this.uc << 4) | hexa ;
         this.us ++ ;
@@ -675,7 +676,7 @@ class EnvLineParser {
 
     private _badchar(pos:number, tag:string = ''):false {
         const c = this._code(pos) ;
-        if (this.ctx.debug) { $logterm(String.raw`&R&w $env(): found wrong character '${String.fromCodePoint(c)}' (\U${c.toHex4()}) at position ${pos+1} and line #${this.index}${this._tag(tag)}  &0`) ; }
+        if (this.ctx.debug) { $logterm(String.raw`&R&w $env(): found wrong character '${String.fromCodePoint(c)}' (\U${__hex4(c)}) at position ${pos+1} and line #${this.index}${this._tag(tag)}  &0`) ; }
         return false ;
     }
 

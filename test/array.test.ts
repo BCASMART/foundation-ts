@@ -13,7 +13,11 @@ export const arrayGroups = TSTest.group("Commons array functions", async (group)
         t.expect4([1, { a:1 }].includesequal({ a:2 })).false() ;
         t.expect5(['A'].includesvisual('a')).true() ;
         const a = [1, 2] ;
-        t.expect6(a.toArray()).is(a) ;
+        const c = a.toArray() ;
+        t.expect6(c).is(a) ;
+        t.expect7(c).strictnotis(a) ;   // toArray() returns a copy
+        c.push(3) ;
+        t.expect8(a).is([1, 2]) ;
     }) ;
 
     group.unary("functions $map(), $arrayset(), $includesequal(), $includesvisual", async(t) => {

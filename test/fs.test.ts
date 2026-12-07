@@ -190,6 +190,7 @@ function constructOptionalFSGroups(groups:TSTestGroup[]) {
                 t.expectO(await $hashfile('')).null() ;
                 t.expectP(await $hashfile(null)).null() ;
                 t.expectQ(await $hashfile('bad\0path')).null() ;     // invalid path argument
+                t.expectR(await $hashfile(file, 'SHA3256')).is($hash(str3, 'SHA3256')) ;
             }) ;    
 
             group.unary('$extset() function', async (t) => {

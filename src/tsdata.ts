@@ -1,7 +1,8 @@
 import { $lse, $tounsigned } from "./commons";
 import { $capacityForCount, $isarray, $isnumber, $isstring, $isunsigned, $ok } from "./core";
+import { __hex2, __isNewLine, __isStrictWhiteSpace, __isWhiteSpace } from "./string_tables";
 import { $crc16, $crc32, $hash, TSHashOptions, $slowhash, HashMethod } from "./crypto";
-import { $arrayBufferFromBytes, $dataAspect, $bufferFromArrayBuffer, $uint8ArrayFromBytes, $encodeBase64, $arrayFromBytes, $uint8ArrayFromDataLike, $dataXOR, $encodeBytesToHexa, $encodeBase64URL, $bufferFromHexaString, $decodeBase64, $decodeBase64URL, __bufferFromBytes, __uint8ArrayFromBytes } from "./data";
+import { $arrayBufferFromBytes, $dataAspect, $bufferFromArrayBuffer, $uint8ArrayFromBytes, $encodeBase64, $arrayFromBytes, $uint8ArrayFromDataLike, $dataXOR, $encodeBytesToHexa, $encodeBase64URL, $bufferFromHexaString, __decodeBase64OrNull, __bufferFromBytes, __uint8ArrayFromBytes } from "./data";
 import { __bytesView, __checkedByte } from "./bytescheck";
 import { $fullWriteBuffer, $readBuffer, $writeBuffer, TSWriteBufferOptions } from "./fs";
 import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
@@ -100,18 +101,18 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
     }
 
     public static fromBase64String(source:Nullable<string>):TSData|null {
-        const buffer = $ok(source) ? $decodeBase64(source!) : null ;
+        const buffer = $ok(source) ? __decodeBase64OrNull(source!) : null ; // null for an invalid text
         return $ok(buffer) ? new TSData(buffer, { dontCopySourceBuffer:true }) : null ;
     }
 
     public static fromBase64URLString(source:Nullable<string>):TSData|null {
-        const buffer = $ok(source) ? $decodeBase64URL(source!) : null ;
+        const buffer = $ok(source) ? __decodeBase64OrNull(source!) : null ; // null for an invalid text
         return $ok(buffer) ? new TSData(buffer, { dontCopySourceBuffer:true }) : null ;
     }
 
 
     // ============ TSLeafInspect conformance =============== 
-    public leafInspect(): string { return '<'+$dataAspect(this.mutableBuffer, { name:this.constructor.name, prefix: '', suffix:'', separator:'', showLength:false, transformFn: (n) => n.toHex2() })+'>' }
+    public leafInspect(): string { return '<'+$dataAspect(this.mutableBuffer, { name:this.constructor.name, prefix: '', suffix:'', separator:'', showLength:false, transformFn: (n) => __hex2(n) })+'>' }
     
     // @ts-ignore
     [customInspectSymbol](depth:number, inspectOptions:any, inspect:any) {
@@ -237,13 +238,13 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
 
 
     public removeTraillingNewLines():this
-    { while (this._len > 0 && this._buf[this._len-1].isNewLine()) { this._len -- ; } ; return this ;}
+    { while (this._len > 0 && __isNewLine(this._buf[this._len-1])) { this._len -- ; } ; return this ;}
 
     public removeTraillingSpaces():this
-    { while (this._len > 0 && this._buf[this._len-1].isWhiteSpace()) { this._len -- ; } ; return this ;}
+    { while (this._len > 0 && __isWhiteSpace(this._buf[this._len-1])) { this._len -- ; } ; return this ;}
 
     public removeTraillingStrictSpaces():this
-    { while (this._len > 0 && this._buf[this._len-1].isStrictWhiteSpace()) { this._len -- ; } ; return this ;}
+    { while (this._len > 0 && __isStrictWhiteSpace(this._buf[this._len-1])) { this._len -- ; } ; return this ;}
 
     public removeTraillingZeros():this
     { while (this._len > 0 && this._buf[this._len-1] === 0) { this._len -- ; } ; return this ;}

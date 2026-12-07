@@ -199,7 +199,8 @@ $declareMethods(Array, {
     min<T>(this: T[]): T | undefined { return $min(this); },
     sum<T>(this: T[]): number | undefined { return $sum(this); },
     singular<T>(this: T[]): boolean { return this.length === 1 ; },
-    toArray<T>(this:T[]): T[] { return this ; }, // QUESTION: should we take a copy here
+    // returns a copy, like the toArray() of Set, Map, TSList or Iterator. slice() keeps the empty slots of sparse arrays
+    toArray<T>(this:T[]): T[] { return this.slice() ; },
     // sorts the array in place and returns it, like this.sort($visualorder) (but faster, see $visualsort()).
     // As with sort(), the undefined values are put at the end, followed by the empty slots of a sparse array
     visualSort<T>(this:T[]): T[] {

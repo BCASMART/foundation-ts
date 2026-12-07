@@ -1,4 +1,4 @@
-import { $ascii, $asciifs, $camelCase, $capitalize, $firstcap, $ftrim, $HTML, $left, HTMLContent, $lines, $ltrim, $normspaces, $right, $rtrim, $snakeCase, $strictascii, $titleCase, $trim } from "../src/strings";
+import { $ascii, $asciifs, $camelCase, $capitalize, $firstcap, $ftrim, $HTML, $kebabCase, $left, HTMLContent, $lines, $ltrim, $normspaces, $pascalCase, $right, $rtrim, $snakeCase, $strictascii, $titleCase, $trim } from "../src/strings";
 import { FoundationNewLines, FoundationWhiteSpaces } from "../src/string_tables";
 import { TSTest } from "../src/tstester";
 import { $transliterate } from "../src/transliteration";
@@ -271,6 +271,11 @@ export const stringGroups = [
             t.expect6($snakeCase("Été préféré")).is("eteprefere") ;
             t.expect7($snakeCase(null)).is("") ;
             t.expect8("a-b-c".snakeCase()).is("a_b_c") ;
+            // kebab case is snake case with '-' and pascal case is camel case with the first letter up
+            const sources = [null, '', 'foo-bar_baz', 'Été-préféré', 'fooBar', 'HelloWorld', '9lives', 'a__b--c_-d', '--a--', 'é t é'] ;
+            t.expectK(sources.map(s => $kebabCase(s))).is(['', '', 'foo-bar-baz', 'ete-prefere', 'foobar', 'helloworld', '9lives', 'a-b-c-d', '-a', 'ete']) ;
+            t.expectL(sources.map(s => $pascalCase(s))).is(['', '', 'FooBarBaz', 'EtePrefere', 'FooBar', 'HelloWorld', '9lives', 'ABCD', 'A', 'Ete']) ;
+            t.expectM(["Foo_bar".kebabCase(), "foo_bar".pascalCase(), "".kebabCase(), "".pascalCase()]).is(["foo-bar", "FooBar", "", ""]) ;
 
             t.expectA($HTML(null)).is("") ;
             t.expectB($HTML("")).is("") ;

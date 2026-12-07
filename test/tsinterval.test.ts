@@ -1,6 +1,7 @@
 import { TSDate } from '../src/tsdate';
 import { $isintervalparams, TSInterval } from '../src/tsinterval' 
 import { TSRange } from '../src/tsrange';
+import { $compare, $equal } from '../src/compare';
 import { Ascending, Descending, Same } from '../src/types';
 
 import { TSTest } from '../src/tstester';
@@ -572,26 +573,18 @@ export const intervalGroups = [
             t.expect6(TSInterval.make(new Date(2024, 1, 1), d1)).null() ;   // the converted Dates are checked too
         }) ;
 
-        group.unary("a start at TSDate.pastDate and an end at TSDate.futureDate are infinite bounds", async (t) => {
-            const pairs:[TSInterval|null, TSInterval][] = [
-                [new TSInterval(TSDate.pastDate, d1), new TSInterval(null, d1)], [new TSInterval(d1, TSDate.futureDate), new TSInterval(d1, null)],
-                [TSInterval.make(TSDate.pastDate, TSDate.futureDate), new TSInterval(null, null)], [TSInterval.fromArray([new TSDate(TSDate.PAST), d1]), new TSInterval(null, d1)],
-                [TSInterval.make(new Date(-8.64e15), d1), new TSInterval(null, d1)], [TSInterval.make(d1, new Date(8.64e15)), new TSInterval(d1, null)],
+        group.unary("TSDate.pastDate and TSDate.futureDate bounds are kept, and equal to null bounds in comparisons", async (t) => {
+            // since 1.8.14, they were stored as null: the interval had no second date and no significant range
+            const from = new TSInterval(d1, TSDate.futureDate), until = TSInterval.make(new Date(-8.64e15), d1)! ;
+            t.expect0([from.second === TSDate.futureDate, from.hasSignificantRange, !!until.first?.isEqual(TSDate.pastDate), until.hasSignificantRange]).is([true, true, true, true]) ;
+            const pairs:[TSInterval, TSInterval][] = [
+                [until, new TSInterval(null, d1)], [from, new TSInterval(d1, null)], [new TSInterval(TSDate.pastDate, TSDate.futureDate), new TSInterval(null, null)]
             ] ;
-            // the greatest JS Date (+275760-09-13) is before TSDate.futureDate (275760-12-31T23:59:59): it stays a normal end
-            // (whereas a Date before the year 1 is converted in TSDate.pastDate by TSDate.fromDate())
-            t.expect0(pairs.map(([a, b]) => !!a && a.first === b.first && a.second === b.second && a.isEqual(b) && a.compare(b) === 0)).is([true, true, true, true, true, false]) ;
-            t.expect5(TSInterval.make(d1, new Date(8.64e15))?.second?.timestamp).is(TSDate.fromDate(new Date(8.64e15))!.timestamp) ;
-            const until = new TSInterval(TSDate.pastDate, d1), from = new TSInterval(d1, TSDate.futureDate) ;
-            t.expect1([until.hasSignificantRange, until.range.isValid, from.containsDate(TSDate.futureDate), until.toJSON().start]).is([false, false, true, null]) ;
-            // the other bounds are dates: a pastDate end, a futureDate start
-            const p = new TSInterval(TSDate.pastDate, TSDate.pastDate), f = new TSInterval(TSDate.futureDate, null) ;
-            t.expect2([p.first, p.second === TSDate.pastDate, p.isEmpty, f.first === TSDate.futureDate]).is([null, true, false, true]) ;
-            t.expect3($isintervalparams(TSDate.futureDate, TSDate.futureDate)).true() ;
-            // WARNING: only when the interval is created, not when first or second are changed
-            const i = new TSInterval(null, d1) ;
-            i.first = TSDate.pastDate ;
-            t.expect4(i.first === TSDate.pastDate).true() ;
+            t.expect1(pairs.map(([a, b]) => [a.isEqual(b), b.isEqual(a), $equal(a, b), a.compare(b), $compare(b, a)])).is(pairs.map(() => [true, true, true, Same, Same])) ;
+            // for compare(), the extreme dates are infinite bounds, like null
+            t.expect2([until.compare(from), from.compare(new TSInterval(TSDate.futureDate, null))]).is([Ascending, undefined]) ;
+            // hasSameRange() compares the ranges: an interval with a null bound has none
+            t.expect3([from.hasSameRange(from.clone()), from.hasSameRange(new TSInterval(d1, null))]).is([true, false]) ;
         }) ;
 
         group.unary("the constructor still throws, with a message which says what is wrong", async (t) => {

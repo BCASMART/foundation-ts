@@ -1066,6 +1066,19 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expectP((lo.rawInterpret({ name:'Bob' }) as any).name).is('Bob') ;
     }) ;
 
+    group.unary("TSParser — _keysCase 'camelcase', 'snakecase', 'kebabcase' and 'pascalcase'", async (t) => {
+        // the definition keys and the input keys are both converted with the casing function
+        const P = (c:string) => TSParser.define({ _keysCase:c, first_name:'string!', 'last-name':'string' } as any)! ;
+        const camel = P(TSCase.camelcase), snake = P(TSCase.snakecase), kebab = P(TSCase.kebabcase), pascal = P(TSCase.pascalcase) ;
+        t.expect0(camel.interpret({ 'first-name':'a', last_name:'b' })).is({ firstName:'a', lastName:'b' }) ;
+        t.expect1(camel.interpret({ firstName:'a' })).is({ firstName:'a' }) ;
+        t.expect2(camel.validate({ FirstName:'a' })).false() ;     // camel case keeps the first letter as given
+        t.expect3(snake.interpret({ 'first-name':'a', last_name:'b' })).is({ first_name:'a', last_name:'b' }) ;
+        t.expect4(kebab.interpret({ first_name:'a', 'last-name':'b' })).is({ 'first-name':'a', 'last-name':'b' }) ;
+        t.expect5(pascal.interpret({ firstName:'a', 'last-name':'b' })).is({ FirstName:'a', LastName:'b' }) ;
+        t.expect6(kebab.encode({ first_name:'a' })).is({ 'first-name':'a' }) ;
+    }) ;
+
     group.unary('TSParser — every leaf type round-trips (parse + encode)', async (t) => {
         const def:TSNode = {
             _mandatory:true,
@@ -1196,7 +1209,7 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expect7(errs({ _valueItemsType:'int' })).is(['<null>', '_keysType field is not set for dictionary node definition']) ;
         t.expect8(errs({ _keysType:'string' })).is(['<null>', '_valueItemsType field is not set for a dictionary node definition']) ;
         // objects
-        t.expect9(errs({ a:'int', _keysCase:'weird' })).is(['<null>', '_keysCase field should be one of standard,lowercase,uppercase']) ;
+        t.expect9(errs({ a:'int', _keysCase:'weird' })).is(['<null>', '_keysCase field should be one of standard,lowercase,uppercase,camelcase,snakecase,kebabcase,pascalcase']) ;
         t.expectA(errs({ a:'int', _aliases:new Map([['X','a'], ['x','a']]), _aliasUnsensitive:true })).is(['<null>', '_aliases field should not contain insensitive similar alias x twice.']) ;
         t.expectB(errs({ a:'int', _mandatory:1 })).is(['<null>', '_mandatory field should be a boolean']) ;
         t.expectC(errs({ _mandatory:true })).is(['<null>', 'empty object node definition']) ;
@@ -1528,6 +1541,7 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expect4(P.validate({})).false() ;
         t.expect5(U.validate({ d:'' }, { context:'url' })).true() ;
         t.expect6(P.parse('{"d":"QUI="}')?.d).is($decodeBase64('QUI=')) ;
+        t.expect7([P.validate({ d:'QUJD=' }), P.validate({ d:'Q' })]).is([false, false]) ; // not decodable (1.8.15)
     }) ;
 }) ;
 

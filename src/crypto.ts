@@ -1,25 +1,30 @@
 import { createReadStream } from 'fs'; // NOSONAR: no 'node:' prefix for webpack 5
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'; // NOSONAR: no 'node:' prefix for webpack 5
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'crypto'; // NOSONAR: no 'node:' prefix for webpack 5
+import * as __nodeCrypto from 'crypto'; // NOSONAR: timingSafeEqual() is not in the crypto polyfills of the browsers bundles
 
 
 import { Nullable, StringDictionary, TSDataLike, TSDictionary, uint, uint16, uint32, UINT32_MAX, UINT_MAX, UUID, UUIDv1, UUIDv4, UUIDVersion } from './types';
 import { $tounsigned, $unsigned, __uuidV1Regex, __uuidV4Regex } from './commons';
 import { $ftrim, $isnumber, $isstring, $isunsigned, $length, $ok, $strlen, $value } from './core';
-import { $bufferFromBytes, $bufferFromHexaString, __bufferFromDataLike, __uint8ArrayFromDataLike } from './data';
-import { $declareMethods } from './object';
+import { __hex1 } from './string_tables';
+import { $bufferFromBytes, $bufferFromHexaString, $uint8ArrayFromBytes, __bufferFromDataLike, __hexaFirst, __hexaLast, __uint8ArrayFromDataLike } from './data';
+import { $declareMethods, $freeze } from './object';
 import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
 import { TSData } from './tsdata';
-import { $logterm } from './utils';
 
 import { TSError } from './tserrors';
 import { TSCrypto } from './tscrypto';
 
-export type  HashMethod = 'SHA224' | 'SHA256' | 'SHA384' | 'SHA512' | 'SHA1' ;
+export type  HashMethod = 'SHA224' | 'SHA256' | 'SHA384' | 'SHA512' | 'SHA1' | 'SHA3224' | 'SHA3256' | 'SHA3384' | 'SHA3512' ;
 export const SHA224:HashMethod = 'SHA224' ;
 export const SHA256:HashMethod = 'SHA256' ;
 export const SHA384:HashMethod = 'SHA384' ;
 export const SHA512:HashMethod = 'SHA512' ;
 export const SHA1:HashMethod   = 'SHA1' ;
+export const SHA3224:HashMethod = 'SHA3224' ;
+export const SHA3256:HashMethod = 'SHA3256' ;
+export const SHA3384:HashMethod = 'SHA3384' ;
+export const SHA3512:HashMethod = 'SHA3512' ;
 
 export type  EncryptionAlgorithm = 'AES128' | 'AES256' ;
 export const AES128:EncryptionAlgorithm = 'AES128' ;
@@ -42,6 +47,12 @@ const __wcENGINE = (): Crypto | undefined => (globalThis as any).crypto ?? undef
 //   $setCryptoProvider({ getRandomValues, randomUUID }) ;   // e.g. from globalThis.crypto
 //
 // Pass null / {} to clear all overrides and return to the built-in resolution.
+//
+// createHash() receives the node algorithm name of the HashMethod: 'sha1', 'sha224', 'sha256',
+// 'sha384', 'sha512', 'sha3-224', 'sha3-256', 'sha3-384' or 'sha3-512'. When it throws (eg. a
+// polyfill without the SHA-3 family), $hash() falls back on the pure TypeScript $slowhash().
+// createHmac() receives the same algorithm names and the key bytes. When it throws, $hmac() falls
+// back on the pure TypeScript $slowhmac().
 
 export interface TSHasher {
     update(data: Uint8Array | string): unknown ;
@@ -56,17 +67,19 @@ export interface TSCryptoProvider {
     getRandomValues?:  (view: Uint8Array<ArrayBuffer>) => unknown ; // ArrayBuffer, not …Like: matches Crypto.getRandomValues
     randomUUID?:       () => string ;
     createHash?:       (algorithm: string) => TSHasher ;
+    createHmac?:       (algorithm: string, key: Uint8Array) => TSHasher ;
     createCipheriv?:   (algorithm: string, key: Uint8Array, iv: Uint8Array) => TSCipher ;
     createDecipheriv?: (algorithm: string, key: Uint8Array, iv: Uint8Array) => TSCipher ;
 }
 
-let __cryptoProvider: TSCryptoProvider = {} ;
+let __cryptoProvider: Readonly<TSCryptoProvider> = $freeze({}) ;
 let __randomPool:Uint8Array|null = null ; // see _random7Bytes()
 let __randomPoolOffset = 0 ;
 
 export function $setCryptoProvider(provider: Nullable<TSCryptoProvider>): void
-{ __cryptoProvider = $ok(provider) ? { ...provider } : {} ; __randomPool = null ; }
+{ __cryptoProvider = $freeze($ok(provider) ? { ...provider } : {}) ; __randomPool = null ; }
 
+// the returned object is a frozen copy: use $setCryptoProvider() to change the provider
 export function $cryptoProvider(): Readonly<TSCryptoProvider> { return __cryptoProvider ; }
 
 function _providerFn<K extends keyof TSCryptoProvider>(k:K): NonNullable<TSCryptoProvider[K]> | undefined {
@@ -98,7 +111,7 @@ export function $slowuuid(convertToLowerCase:boolean = false): UUID {
             if (i === 8 || i === 16 || i === 20) { uuid += '-' ; }
             // each random byte gives 4 random bits (shifting a byte by 8 or more bits would always give 0)
             const rand = rbytes[i] & 0x0F ;
-            uuid += (i == 16 ? (rand & 3 | 8) : rand).toHex1(convertToLowerCase) ; 
+            uuid += __hex1(i == 16 ? (rand & 3 | 8) : rand, convertToLowerCase) ; 
         }
     }
     return uuid as UUID ;
@@ -121,9 +134,13 @@ export function $setCommonItializationVector(d?:Nullable<TSDataLike>)
 export function $commonInitializationVectorCopy():Buffer
 { return $bufferFromBytes(__CommonInitializationVector, { forceCopy:true }) ; }
 
+// A string text (or key) is written strictly with encoding (or keyEncoding), binary by default (one byte per
+// character, up to U+00FF): pass encoding:'utf8' for any text. A character which it cannot write is a TSError.
+// $decrypt() returns null when the decrypted bytes are not a valid text in the requested encoding.
+// AES-CBC does not authenticate the data: altered data may decrypt without error, use $hmac() on the encrypted text to check it
 export interface TSEncryptOptions {
-    encoding?: EncodingOrCharset|null ;     // default charset is binary
-    keyEncoding?: EncodingOrCharset|null ;  // default key charset is binary
+    encoding?: EncodingOrCharset|null ;     // text encoding, default is binary ('utf8' for any text)
+    keyEncoding?: EncodingOrCharset|null ;  // string key encoding, default is binary
     algorithm?: EncryptionAlgorithm | null ;
     noInitializationVector?: boolean | null ;
     dataOutput?: boolean | null ;
@@ -132,7 +149,9 @@ export interface TSEncryptOptions {
 export type $encryptOptions = TSEncryptOptions ;
 
 // default encryption mode is AES256-CBC with a random generated initialization vector
-// default output is an hexa string
+// default output is an hexa string. A string source or key character which opts.encoding / opts.keyEncoding
+// (binary by default, 'utf8' for any text) cannot write is a TSError. Returns null for an empty source,
+// a key of a wrong length or an encryption failure (see TSEncryptOptions)
 export function $encrypt(src: string | TSDataLike, skey: string | TSDataLike, opts?: Nullable<TSEncryptOptions>):  TSData | string | null {
     if (!_cipherAvailable()) {
         TSError.throw(`$encrypt() : function createCipheriv() is not available in your system.`, { source:src, options:opts }) ;
@@ -141,7 +160,8 @@ export function $encrypt(src: string | TSDataLike, skey: string | TSDataLike, op
     const [charset, key, algo] = _charsetKeyAndAlgo('$encrypt()', skey, opts);
     if (!charset) { return null; }
     
-    const source = $isstring(src) ? charset!.uint8ArrayFromString(src) : __uint8ArrayFromDataLike('$encrypt()', src);
+    // out of the try: an unwritable character is a TSError, not an encryption failure
+    const source = _strictBytes('$encrypt()', src, charset) ;
     if (!$length(source)) { return null; }
 
     let returnValue = null ;
@@ -165,7 +185,10 @@ export interface TSDecryptOptions extends TSEncryptOptions {}
 /** @deprecated use TSDecryptOptions */
 export type $decryptOptions = TSDecryptOptions ;
 
-// default returned value is a string to be conform to "standard" encrypt/decryp functions
+// default returned value is a string to be conform to "standard" encrypt/decryp functions, decoded with
+// opts.encoding (binary by default: give the encoding used by $encrypt()). Returns null on any decryption
+// failure (bad source, key of a wrong length, wrong key...) and when the decrypted bytes are not a valid text
+// in this encoding. A string key character which opts.keyEncoding cannot write is a TSError (see TSEncryptOptions)
 export function $decrypt(source: string|TSDataLike, skey: string | TSDataLike, opts?: Nullable<TSDecryptOptions>): TSData | string | null {
     if (!_decipherAvailable()) {
         TSError.throw(`$decrypt() : function createDecipheriv() is not available in your system.`, { source:source, options:opts }) ;
@@ -173,7 +196,8 @@ export function $decrypt(source: string|TSDataLike, skey: string | TSDataLike, o
 
     const hasVector = !opts?.noInitializationVector ;
     const isString = $isstring(source) ;
-    const len = $length(source) ;
+    const src = isString ? _trimmedHexa(source as string) : source ; // white spaces around an hexadecimal source are ignored
+    const len = $length(src) ;
     
     // AES encryption generate data whith multiple of 16 bytes (32 hexa chars) length. 
     // The minimal encrypted data length, without any IV is 16 bytes (32 if hexa string). 
@@ -186,17 +210,23 @@ export function $decrypt(source: string|TSDataLike, skey: string | TSDataLike, o
     if (!charset) { return null ; }
 
     // out of the try: a non byte element is a TSError, not a decryption failure
-    const parts = _encryptedParts(source, hasVector) ;
+    const parts = _encryptedParts(src, hasVector) ;
     if (!parts) { return null ; }
     try {
         const decipher = _createCipher(true, algo, key, parts.iv) ;
         const decrypted = new TSData(decipher.update(parts.data)) ;
         decrypted.appendBytes(decipher.final()) ;
-        return opts?.dataOutput ? decrypted : decrypted.toString(charset) ;
+        return opts?.dataOutput ? decrypted : charset.strictStringFromData(decrypted) ;
     }
     catch {
         return null ;
     }
+}
+
+// an hexadecimal string without its leading and trailing white spaces (no copy without white space)
+function _trimmedHexa(s:string):string {
+    const start = __hexaFirst(s, 0, s.length), end = __hexaLast(s, start, s.length) ;
+    return start === 0 && end === s.length ? s : s.slice(start, end) ;
 }
 
 // splits an encrypted source (an hexadecimal string or bytes) into its initialization
@@ -213,54 +243,41 @@ function _encryptedParts(source:string|TSDataLike, hasVector:boolean):{ iv:Buffe
     return { iv:iv, data:data } ;
 }
 
+// Strings given to the hash, HMAC and CRC functions below: their default encoding is 'binary' (one byte
+// per character, up to U+00FF), pass encoding:'utf8' for any text. A character which the encoding cannot
+// write is a TSError (it used to be truncated or dropped, giving the same result to different strings)
+
 // CRC-16/ARC algorithm
 export function $crc16(source: string | TSDataLike, encoding?: Nullable<EncodingOrCharset>): uint16
-{  return TSCrypto.crc16(_uint8ArrayFromStringOrDataLike('$crc16()', source, encoding)) ; }
+{  return TSCrypto.crc16(_strictBytes('$crc16()', source, encoding)) ; }
 
 // CRC-32 algorithm
 export function $crc32(source: string | TSDataLike, encoding?: Nullable<EncodingOrCharset>): uint32
-{  return TSCrypto.crc32(_uint8ArrayFromStringOrDataLike('$crc32()', source, encoding)) ; }
+{  return TSCrypto.crc32(_strictBytes('$crc32()', source, encoding)) ; }
 
 // in this implementation we always tries $slowhash() if internal methods fails. Both calls are exception protected.
 // in browser, you may prefer to directly call $slowhash()
 export function $hash(buf: string | TSDataLike, method?: Nullable<HashMethod>, encoding?: Nullable<EncodingOrCharset>): string | null {
-    // the data are converted once for both implementations, out of their try: a non byte element
-    // is a TSError, not a hash failure (a string is still converted in the try, as before)
-    const source = $isstring(buf) ? buf : __uint8ArrayFromDataLike('$hash()', buf) ;
-    let ret = $nativeHash(source, method, encoding) ;
+    // the data are converted once for both implementations, out of their try: a non byte element or
+    // a character which the encoding cannot write is a TSError, not a hash failure
+    const source = _strictBytes('$hash()', buf, encoding) ;
+    let ret = _hashAvailable() ? _nativeHash(source, method) : null ;
     if ($ok(ret)) { return ret ; }
     try { 
-        ret = $slowhash(source, { method:method, encoding:encoding }) as string ; 
+        ret = $slowhash(source, { method:method }) as string ; 
     }
-    catch { 
-        $logterm(`Warning: function $slowhash(buffer, { method:"${$strlen(method)?method:'SHA256'}" }) did fail`) ;    
-        ret = null ; 
-    }
+    catch { ret = null ; } // silent: the caller only gets null
     return ret;
 }
 
 export function $nativeHash(buf: string | TSDataLike, method?: Nullable<HashMethod>, encoding?: Nullable<EncodingOrCharset>): string | null {
-    let ret: string | null = null;
-    if (_hashAvailable()) {
-        // if we have an internal implementation, we use it. The data are converted out of the try:
-        // a non byte element is a TSError, not a hash failure
-        const data = $isstring(buf) ? buf : __uint8ArrayFromDataLike('$nativeHash()', buf) ;
-        try {
-            const source = _uint8ArrayFromStringOrDataLike('$nativeHash()', data, encoding);
-            let hash = _createHash(method) ;
-            hash.update(source) ;
-            ret = hash.digest('hex');
-        }
-        catch {
-            $logterm(`Warning: native crypto hash functions did fail for method '${$strlen(method)?method:'SHA256'}'`) ;    
-            ret = null ;
-        }
-    }
-    return ret ;
+    // if we have an internal implementation, we use it. The data are converted out of its try: a non
+    // byte element or a character which the encoding cannot write is a TSError, not a hash failure
+    return _hashAvailable() ? _nativeHash(_strictBytes('$nativeHash()', buf, encoding), method) : null ;
 }
 
 export interface TSHashOptions {
-    encoding?: EncodingOrCharset | null ; // default charset is binary
+    encoding?: EncodingOrCharset | null ; // charset of a string, default is binary (see $crc16())
     method?: HashMethod | null ;
     dataOutput?: boolean | null ;
 }
@@ -271,19 +288,24 @@ export type $hashOptions = TSHashOptions ;
 // $slowhash() pure TypeScript implementations, by hash method. A Map (and not a dictionary)
 // so only the exact method strings match: no prototype keys ('toString', '__proto__'…)
 // and no String objects or other values converted to a method name
-const __TSSlowHashFunctions = new Map<unknown, { string:(data:Uint8Array) => string, data:(data:Uint8Array) => Uint8Array }>([
-    [SHA256, { string:TSCrypto.sha256String, data:TSCrypto.sha256 }],
-    [SHA512, { string:TSCrypto.sha512String, data:TSCrypto.sha512 }],
-    [SHA1,   { string:TSCrypto.sha1String,   data:TSCrypto.sha1 }],
-    [SHA224, { string:TSCrypto.sha224String, data:TSCrypto.sha224 }],
-    [SHA384, { string:TSCrypto.sha384String, data:TSCrypto.sha384 }]
+// The block is the HMAC block size in bytes (the rate of the SHA-3 functions, see FIPS 202)
+const __TSSlowHashFunctions = new Map<unknown, { string:(data:Uint8Array) => string, data:(data:Uint8Array) => Uint8Array, block:number }>([
+    [SHA256, { string:TSCrypto.sha256String, data:TSCrypto.sha256, block:64 }],
+    [SHA512, { string:TSCrypto.sha512String, data:TSCrypto.sha512, block:128 }],
+    [SHA1,   { string:TSCrypto.sha1String,   data:TSCrypto.sha1, block:64 }],
+    [SHA224, { string:TSCrypto.sha224String, data:TSCrypto.sha224, block:64 }],
+    [SHA384, { string:TSCrypto.sha384String, data:TSCrypto.sha384, block:128 }],
+    [SHA3224, { string:TSCrypto.sha3224String, data:TSCrypto.sha3224, block:144 }],
+    [SHA3256, { string:TSCrypto.sha3256String, data:TSCrypto.sha3256, block:136 }],
+    [SHA3384, { string:TSCrypto.sha3384String, data:TSCrypto.sha3384, block:104 }],
+    [SHA3512, { string:TSCrypto.sha3512String, data:TSCrypto.sha3512, block:72 }]
 ]) ;
 
 // $slowhash() is 5 to 7 times slower than node.js implementation
 // which, considering, is not so bad, since node.js implementation is written in C
 export function $slowhash(source: string | TSDataLike, options?:Nullable<TSHashOptions>):string|Uint8Array {
     if (!$ok(options)) { options = {}; }
-    const buf = _uint8ArrayFromStringOrDataLike('$slowhash()', source, options.encoding) ;
+    const buf = _strictBytes('$slowhash()', source, options.encoding) ;
     const outstring = !options.dataOutput ;
     const method = options.method ;
     const hashers = __TSSlowHashFunctions.get($ok(method) ? method : SHA256) ;
@@ -291,6 +313,40 @@ export function $slowhash(source: string | TSDataLike, options?:Nullable<TSHashO
         TSError.throw(`$slowHash() : ${method} hashing method is unknown`, { source:source, options:options }) ;
     }
     return outstring ? hashers.string(buf) : hashers.data(buf) ;
+}
+
+export interface TSHmacOptions {
+    encoding?: EncodingOrCharset | null ;     // charset of a string data, default is binary (see $crc16())
+    keyEncoding?: EncodingOrCharset | null ;  // charset of a string key, default is binary (see $crc16())
+    dataOutput?: boolean | null ;             // returns the HMAC bytes instead of their lowercase hexadecimal string
+}
+
+// HMAC (RFC 2104) of data with key: the native implementation is used when it is available, with a silent
+// fall back on the pure TypeScript one ($slowhmac()). The default method is SHA256, an unknown method is a TSError
+export function $hmac(data:string|TSDataLike, key:string|TSDataLike, method?:Nullable<HashMethod>, opts?:Nullable<TSHmacOptions>):string|Uint8Array {
+    const [source, k, m] = _hmacArguments('$hmac()', data, key, method, opts) ;
+    const hex = _nativeHmac(source, k, m) ;
+    if (!$ok(hex)) { return _slowhmac(source, k, m, opts) ; }
+    return opts?.dataOutput ? new Uint8Array($bufferFromHexaString(hex)!) : hex ;
+}
+
+// pure TypeScript HMAC (RFC 2104), see $hmac()
+export function $slowhmac(data:string|TSDataLike, key:string|TSDataLike, method?:Nullable<HashMethod>, opts?:Nullable<TSHmacOptions>):string|Uint8Array {
+    const [source, k, m] = _hmacArguments('$slowhmac()', data, key, method, opts) ;
+    return _slowhmac(source, k, m, opts) ;
+}
+
+// constant time comparison of two data (strings are compared as UTF-8 bytes), eg. for HMAC signatures. 
+// Data of different lengths are not equal (all the bytes of the longest one are compared anyway)
+export function $timingSafeEqual(a:string|TSDataLike, b:string|TSDataLike):boolean {
+    const ba = _uint8ArrayFromStringOrDataLike('$timingSafeEqual()', a, TSCharset.utf8Charset()) ;
+    const bb = _uint8ArrayFromStringOrDataLike('$timingSafeEqual()', b, TSCharset.utf8Charset()) ;
+    const nativeEqual = _nodeCryptoFunction<(a:Uint8Array, b:Uint8Array) => boolean>('timingSafeEqual') ;
+    if (ba.length === bb.length && $ok(nativeEqual)) {
+        try { return !!nativeEqual(ba, bb) ; }
+        catch { /* the pure TypeScript comparison is used */ }
+    }
+    return TSCrypto.timingSafeEqual(ba, bb) ;
 }
 
 export async function $hashfile(filePath: Nullable<string>, method?: Nullable<HashMethod>): Promise<string | null> {
@@ -488,6 +544,27 @@ export function $sha512(source:Nullable<TSDataLike>, dataoutput?:Nullable<boolea
     return !dataoutput ? TSCrypto.sha512String(buf) : TSCrypto.sha512(buf) ;
 }
 
+// SHA-3 family (FIPS 202), pure TypeScript implementations (browsers included)
+export function $sha3224(source:Nullable<TSDataLike>, dataoutput?:Nullable<boolean>):string|Uint8Array {
+    const buf = $ok(source) ? __uint8ArrayFromDataLike('$sha3224()', source) : undefined ;
+    return !dataoutput ? TSCrypto.sha3224String(buf) : TSCrypto.sha3224(buf) ;
+}
+
+export function $sha3256(source:Nullable<TSDataLike>, dataoutput?:Nullable<boolean>):string|Uint8Array {
+    const buf = $ok(source) ? __uint8ArrayFromDataLike('$sha3256()', source) : undefined ;
+    return !dataoutput ? TSCrypto.sha3256String(buf) : TSCrypto.sha3256(buf) ;
+}
+
+export function $sha3384(source:Nullable<TSDataLike>, dataoutput?:Nullable<boolean>):string|Uint8Array {
+    const buf = $ok(source) ? __uint8ArrayFromDataLike('$sha3384()', source) : undefined ;
+    return !dataoutput ? TSCrypto.sha3384String(buf) : TSCrypto.sha3384(buf) ;
+}
+
+export function $sha3512(source:Nullable<TSDataLike>, dataoutput?:Nullable<boolean>):string|Uint8Array {
+    const buf = $ok(source) ? __uint8ArrayFromDataLike('$sha3512()', source) : undefined ;
+    return !dataoutput ? TSCrypto.sha3512String(buf) : TSCrypto.sha3512(buf) ;
+}
+
 // ================= private functions =================
 
 const __TSEncryptKeyLength:TSDictionary<number> = {
@@ -504,13 +581,31 @@ const __TSHashMethodRef:StringDictionary = {
     'SHA256': 'sha256',
     'SHA384': 'sha384',
     'SHA512': 'sha512',
-    'SHA1':   'sha1'
+    'SHA1':   'sha1',
+    'SHA3224': 'sha3-224',
+    'SHA3256': 'sha3-256',
+    'SHA3384': 'sha3-384',
+    'SHA3512': 'sha3-512'
 } ;
 
 function _uint8ArrayFromStringOrDataLike(fn:string, source:string|TSDataLike, encoding: Nullable<EncodingOrCharset>) {
     return $isstring(source) ?
            $charset(encoding, TSCharset.binaryCharset())!.uint8ArrayFromString(source) :
            __uint8ArrayFromDataLike(fn, source);
+}
+
+// a string is converted strictly: a character which the charset cannot write is a TSError
+function _strictBytes(fn:string, source:string|TSDataLike, encoding: Nullable<EncodingOrCharset>):Uint8Array {
+    if (!$isstring(source)) { return __uint8ArrayFromDataLike(fn, source) ; }
+    const charset = $charset(encoding, TSCharset.binaryCharset())! ;
+    const bytes = charset.strictStringToBytes(source) ;
+    if (!$ok(bytes)) {
+        const i = charset.unencodableIndex(source) ;
+        const u = source.codePointAt(i)!.toString(16).toUpperCase().padStart(4, '0') ;
+        const hint = charset.name.startsWith('utf') ? '' : " (use encoding:'utf8' for any text)" ;
+        TSError.throw(`${fn}: character U+${u} at index ${i} cannot be encoded in ${charset.name}${hint}`, { index:i, charset:charset.name }) ;
+    }
+    return $uint8ArrayFromBytes(bytes) ;
 }
 
 function _algo(algo:Nullable<string>):string
@@ -574,6 +669,46 @@ function _createHash(method?:Nullable<HashMethod>):TSHasher {
 function _hashAvailable():boolean
 { return $ok(_providerFn('createHash')) || createHash !== undefined ; }
 
+// a function of node crypto which may be missing (eg. in a polyfill), looked for by name at run time
+function _nodeCryptoFunction<T>(name:string):T|undefined {
+    const fn = (__nodeCrypto as any)[name] ;
+    return typeof fn === 'function' ? fn as T : undefined ;
+}
+
+function _hmacArguments(fn:string, data:string|TSDataLike, key:string|TSDataLike, method:Nullable<HashMethod>, opts:Nullable<TSHmacOptions>):[Uint8Array, Uint8Array, HashMethod] {
+    const m = $ok(method) ? method : SHA256 ;
+    if (!__TSSlowHashFunctions.has(m)) { TSError.throw(`${fn}: ${method} hashing method is unknown`, { method:method }) ; }
+    return [_strictBytes(fn, data, opts?.encoding), _strictBytes(fn, key, opts?.keyEncoding), m] ;
+}
+
+// the hexadecimal native hash or null (silent: $hash() falls back to $slowhash())
+function _nativeHash(source:Uint8Array, method:Nullable<HashMethod>):string|null {
+    try {
+        const hash = _createHash(method) ;
+        hash.update(source) ;
+        return hash.digest('hex') ;
+    }
+    catch { return null ; }
+}
+
+// the hexadecimal native HMAC or null (silent: $hmac() falls back to the pure TypeScript implementation)
+function _nativeHmac(data:Uint8Array, key:Uint8Array, method:HashMethod):string|null {
+    const provided = _providerFn('createHmac') ;
+    if (!$ok(provided) && typeof createHmac !== 'function') { return null ; }
+    try {
+        const hmac = $ok(provided) ? provided(__TSHashMethodRef[method], key) : createHmac(__TSHashMethodRef[method], key) ;
+        hmac.update(data) ;
+        return hmac.digest('hex') ;
+    }
+    catch { return null ; }
+}
+
+function _slowhmac(data:Uint8Array, key:Uint8Array, method:HashMethod, opts:Nullable<TSHmacOptions>):string|Uint8Array {
+    const hasher = __TSSlowHashFunctions.get(method)! ;
+    const ret = TSCrypto.hmac(hasher.data, hasher.block, key, data) ;
+    return opts?.dataOutput ? ret : TSCrypto.hexString(ret) ;
+}
+
 function _createCipher(decrypt:boolean, algo:string, key:Uint8Array, iv:Uint8Array):TSCipher {
     const provided = _providerFn(decrypt ? 'createDecipheriv' : 'createCipheriv') ;
     if (provided) { return provided(algo, key, iv) ; }
@@ -591,9 +726,8 @@ function _decipherAvailable():boolean {
 
 function _charsetKeyAndAlgo(fn:string, skey: string | TSDataLike, opts?: Nullable<TSEncryptOptions>): [TSCharset | null, Uint8Array, string] {
     const defaultCharset = TSCharset.binaryCharset() ;
-    const keyCharset = $charset(opts?.keyEncoding, defaultCharset);
     const algo = _algo(opts?.algorithm) ;
-    const key = $isstring(skey) ? keyCharset.uint8ArrayFromString(skey) : __uint8ArrayFromDataLike(fn, skey) ;
+    const key = _strictBytes(fn, skey, opts?.keyEncoding) ;
     if (key.length !== __TSEncryptKeyLength[algo]) { return [null, key, __TSEncryptAlgoRef[AES256]]; }
     return [$charset(opts?.encoding, defaultCharset), key, __TSEncryptAlgoRef[algo]]
 }

@@ -136,10 +136,13 @@ export function $capitalize(s: Nullable<string>): string { return _capitalize(s)
 // as given, so an already-uppercase acronym or script survives untouched — see
 // its own tests), $titleCase() forces every other letter down : "ACcepT mE" -> "Accept Me".
 export function $titleCase(s: Nullable<string>): string { return _titleCase(s); }
-export function $camelCase(s: Nullable<string>): string { return _camelCase(s); } // WARNING: we assume we have an ASCII identifier here, so we transform it in ASCII
-export function $snakeCase(s: Nullable<string>): string { return _snakeCase(s); } // WARNING: we assume we have an ASCII identifier here, so we transform it in ASCII
+// WARNING: the 4 following functions assume we have an ASCII identifier here, so they transform it in ASCII
+export function $camelCase(s: Nullable<string>): string { return _camelCase(s, false); }
+export function $pascalCase(s: Nullable<string>): string { return _camelCase(s, true); }
+export function $snakeCase(s: Nullable<string>): string { return _separatedCase(s, '_'); }
+export function $kebabCase(s: Nullable<string>): string { return _separatedCase(s, '-'); }
 
-export function $HTML(s: Nullable<string>, reference: string[] = FoundationHTMLEncoding): string {
+export function $HTML(s: Nullable<string>, reference: ReadonlyArray<string> = FoundationHTMLEncoding): string {
     const len = $strlen(s);
     let ret = "";
     let i = 0;
@@ -207,9 +210,11 @@ declare global {
         isUrl: (this: string) => boolean;
         isUUID: (this: string) => boolean;
         isWhiteSpace: (this: string) => boolean;
+        kebabCase: (this: string) => string;
         lines: (this: string, useOnlyASCIISeparators?: boolean) => string[];
         ltrim: (this: string) => string;
         normalizeSpaces: (this: string, opts?: TSNormSpacesOptions) => string;
+        pascalCase: (this: string) => string;
         right: (this: string, rightPart?: Nullable<number>) => string;
         rtrim: (this: string) => string;
         singular: (this: string) => boolean;
@@ -229,7 +234,7 @@ $declareMethods(String, {
     ascii(this: string): string { return this.length ? $transliterate(this, false)! : ''; },
     strictAscii(this: string): string | null { return this.length ? $transliterate(this, true) : null; },
     asciifs(this: string, posix?: boolean): string { return $asciifs(this, posix); },
-    camelCase(this: string): string { return _camelCase(this); },
+    camelCase(this: string): string { return _camelCase(this, false); },
     capitalize(this: string): string { return $capitalize(this); },
     doubleEscape(this: string, c: string) { return _doubleEscape(this, c); },
     firstCap(this: string): string { return $firstcap(this); },
@@ -241,14 +246,16 @@ $declareMethods(String, {
     isUrl(this: string): boolean { return $ok($url(this)); },
     isUUID(this: string): boolean { return $ok($UUID(this)); },
     isWhiteSpace(this: string): boolean { return FoundationWhiteSpacesStringCodeSet.has(this); },
+    kebabCase(this: string): string { return _separatedCase(this, '-'); },
     left(this: string, leftPart?: Nullable<number>): string { return $left(this, leftPart); },
     lines(this: string, useOnlyASCIISeparators?: boolean): string[] { return $lines(this, useOnlyASCIISeparators); },
     ltrim(this: string): string { return $ltrim(this); },
     normalizeSpaces(this: string, opts?: TSNormSpacesOptions): string { return $normspaces(this, opts); },
+    pascalCase(this: string): string { return _camelCase(this, true); },
     right(this: string, rightPart?: Nullable<number>): string { return $right(this, rightPart); },
     rtrim(this: string): string { return $rtrim(this); },
     singular(this: string) { return this.toUnsigned() === 1; },
-    snakeCase(this: string): string { return _snakeCase(this); },
+    snakeCase(this: string): string { return _separatedCase(this, '_'); },
     titleCase(this: string): string { return _titleCase(this); },
     toDate(this: string): Date | null { return $isdate(this) ? new Date(this) : null; },
     toHTML(this: any): string { return $HTML(this); },
@@ -267,41 +274,40 @@ function _doubleEscape(source: string, esc: string): string {
     return ret;
 }
 
-function _snakeCase(source: Nullable<string>): string {
-    if (!$strlen(source)) { return '' };
-    const s = $transliterate($normspaces(source!, { strict: true, replacer: '' }))!;
-    const len = s.length;
+// identifier oriented: spaces are stripped, non-ASCII is transliterated, '_' and '-' are word separators
+function _identifierSource(source: Nullable<string>): string {
+    return $strlen(source) ? $transliterate($normspaces(source!, { strict: true, replacer: '' }))! : '';
+}
+
+// snake case (separator '_') and kebab case (separator '-'): lowercased words joined by
+// the separator (repeated separators are collapsed, trailing separators are removed)
+function _separatedCase(source: Nullable<string>, separator: string): string {
+    const s = _identifierSource(source);
     let ret = '';
     let lastCharWasDash = false;
 
-    for (let i = 0; i < len; i++) {
-        const c = s.charAt(i);
+    for (const c of s) {
         if (c === '_' || c === '-') { lastCharWasDash = true; continue; }
-        else if (lastCharWasDash) { ret += '_'; }
+        else if (lastCharWasDash) { ret += separator; }
         ret += c.toLowerCase();
         lastCharWasDash = false;
     }
-    // we remove trailing dashes
-
     return ret;
 }
 
-function _camelCase(source: Nullable<string>): string {
-    if (!$strlen(source)) { return '' };
-    const s = $transliterate($normspaces(source!, { strict: true, replacer: '' }))!;
-    const len = s.length;
+// camel case (firstUp false: the first letter is kept as given) and pascal case
+// (firstUp true: the first letter is uppercased): separators are removed and
+// the letter following a separator is uppercased (trailing separators are removed)
+function _camelCase(source: Nullable<string>, firstUp: boolean): string {
+    const s = _identifierSource(source);
     let ret = '';
-    let lastCharWasDash = false;
+    let upNext = firstUp;
 
-    for (let i = 0; i < len; i++) {
-        const c = s.charAt(i);
-        if (c === '_' || c === '-') { lastCharWasDash = true; continue; }
-        else if (lastCharWasDash && c >= 'a' && c <= 'z') { ret += c.toUpperCase(); }
-        else { ret += c; }
-        lastCharWasDash = false;
+    for (const c of s) {
+        if (c === '_' || c === '-') { upNext = true; continue; }
+        ret += upNext && c >= 'a' && c <= 'z' ? c.toUpperCase() : c;
+        upNext = false;
     }
-    // we remove trailing dashes
-
     return ret;
 }
 

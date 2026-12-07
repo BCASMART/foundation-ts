@@ -132,7 +132,14 @@ export function $compare(a:any, b:any):Comparison {
     if (_isBinary(a)) { return !_isBinary(b) && $ismethod(b, 'compare') ? _inverseComparison(b.compare(a)) : undefined ; }
 
     // Array, Set, Map are now conform to TSObject
-    return $ismethod(a, 'compare') ? a.compare(b) : undefined ;
+    return $ismethod(a, 'compare') ? a.compare(b) : _mapOrSetCompare(a, b) ;
+}
+
+// like the Map.compare() and Set.compare() methods, which are only defined when mapset.ts is loaded
+// (checked last in $compare(): the other comparisons are not slowed down)
+function _mapOrSetCompare(a:any, b:any):Comparison {
+    if (a instanceof Map) { return b instanceof Map && $mapequal(a, b) ? Same : undefined ; }
+    return a instanceof Set && b instanceof Set && $setequal(a, b) ? Same : undefined ;
 }
 
 // Binary values in $equal() and $compare(). A byte container (an Uint8Array, thus a Buffer, an Uint8ClampedArray,
@@ -218,6 +225,9 @@ export function $equal(a:any, b:any):boolean {
 
     // Set, Map and Array are now conform to TSObject
     if ($ismethod(a, 'isEqual')) { return a.isEqual(b) ; }
+    // like the Map.isEqual() and Set.isEqual() methods, which are only defined when mapset.ts is loaded
+    if (a instanceof Map) { return b instanceof Map && $mapequal(a, b) ; }
+    if (a instanceof Set) { return b instanceof Set && $setequal(a, b) ; }
     if ($ismethod(b, 'isEqual')) { return b.isEqual(a) ; }
 
     return _binaryEqual(a, b) ?? $objectsequal(a, b) ;

@@ -1,7 +1,8 @@
 
+import * as nodeBuffer from 'buffer' ; // NOSONAR: no 'node:' prefix for webpack 5
 import { $lse, $toint } from './commons';
 import { $count, $encoding, $inbrowser, $isproperty, $ok, $strlen, $value } from './core';
-import { $arrayFromBytes, $bufferFromBytes, $decodeBase64URL, $encodeBase64URL, $uint8ArrayFromBytes, __bufferFromBytes, __bytesFromDataLike, __uncheckedBytesFromDataLike } from './data';
+import { $arrayFromBytes, $bufferFromBytes, $encodeBase64URL, $uint8ArrayFromBytes, __base64InvalidIndex, __bufferFromBytes, __decodeBase64, __hexaFirst, __hexaLast, __hexaToBuffer, __bytesFromDataLike, __uncheckedBytesFromDataLike } from './data';
 import { __checkBytes, __checkedByte } from './bytescheck';
 import { FoundationEncodingsAliases } from './string_tables';
 import { $freeze } from './object';
@@ -42,7 +43,7 @@ export abstract class TSCharset {
     
     public static asciiCharset()      { return TSCharset._cachedCharset(TSCachedCharset.ASCII,  'ascii') }
     public static latin1Charset()     { return TSCharset._cachedCharset(TSCachedCharset.Latin1, 'latin1') ; }
-    public static binaryCharset()     { return TSCharset.latin1Charset() ; }
+    public static binaryCharset()     { return TSCharset.latin1Charset() ; } // the same instance (a byte by character, up to U+00FF)
     public static utf8Charset()       { return TSCharset._cachedCharset(TSCachedCharset.UTF8,   'utf8') ; }
     // like in Node and in the WHATWG encoding standard, 'utf16', 'utf-16', 'unicode', 'ucs2'... are UTF-16 little endian
     public static unicodeCharset()    { return TSCharset._cachedCharset(TSCachedCharset.UTF16,  'utf16le') ; }
@@ -136,7 +137,7 @@ export abstract class TSCharset {
 
     public static allCharsetNames():string[] {
         const map = TSCharset._charsetMap() ;
-        return map.keysArray() ;
+        return [...map.keys()] ;
     }
 
     private static _cachedCharset(code:TSCachedCharset, name:string):TSCharset {
@@ -151,8 +152,13 @@ export abstract class TSCharset {
     // @ts-ignore
     [customInspectSymbol]() { return this.leafInspect() ; }
     
-    // string -> bytes (encoding). A character which cannot be written with the charset is dropped or
-    // changed: use strictStringToBytes() to refuse it
+    // string -> bytes (encoding). A character which cannot be written with the charset is dropped (ascii
+    // and the loaded charsets like ANSI or Mac) or changed: binary / latin1 truncate a character beyond
+    // U+00FF to its low byte (one byte by UTF-16 code unit: two for an astral character), utf8 writes
+    // U+FFFD for a lone surrogate and utf16 writes it as is. strictStringToBytes() refuses such a
+    // character and unencodableIndex() finds it. hex, base64 and base64url decode a text: an invalid
+    // one throws a TSError (see $decodeBase64() for the accepted base64 texts, $bufferFromHexaString() for
+    // the hexadecimal ones: white spaces are ignored at the start and at the end of the range)
     public abstract stringToBytes(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):Bytes ;
     // bytes -> string (decoding). A byte which does not represent a character is dropped or changed:
     // use strictStringFromBytes() to refuse it
@@ -342,9 +348,9 @@ class TSSystemCharset extends TSCharset {
     public unencodableIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
         switch (this.name) {
             case 'ascii':     return _codePointAboveIndex(source, 0x7F, sourceStart, sourceEnd) ;
-            case 'latin1':    return _codePointAboveIndex(source, 0xFF, sourceStart, sourceEnd) ;
-            case 'base64':    return _base64UnencodableIndex(source, false, sourceStart, sourceEnd) ;
-            case 'base64url': return _base64UnencodableIndex(source, true, sourceStart, sourceEnd) ;
+            case 'latin1':    return _latin1UnencodableIndex(source, sourceStart, sourceEnd) ;
+            case 'base64':
+            case 'base64url': return _base64UnencodableIndex(source, sourceStart, sourceEnd) ;
             case 'hex':       return _hexaUnencodableIndex(source, sourceStart, sourceEnd) ;
             default:          return _loneSurrogateIndex(source, sourceStart, sourceEnd) ; // utf8, utf16le
         }
@@ -363,9 +369,11 @@ class TSSystemCharset extends TSCharset {
     {
         const [len, start, end,] = $lse(source, sourceStart, sourceEnd) ;
         if (start < end) {
+            if (this.name === 'hex') { return _hexaBytes(source, start, end) ; }
             const s = start === 0 && end === len ? source : source.slice(start, end) ;
-            // the Buffer of the browsers (feross/buffer) does not know base64url: $decodeBase64URL() does
-            if (this.name === 'base64url') { return $decodeBase64URL(s) ; }
+            // checked texts (Buffer skips the invalid characters), and the browsers Buffer (feross/buffer) does not know base64url
+            if (this.name === 'base64' || this.name === 'base64url') { return __decodeBase64('TSCharset.stringToBytes()', s, start) ; }
+            if (this.name === 'ascii') { return _asciiBytes(s) ; }
             return Buffer.from(s, $encoding(this.name as StringEncoding)) ; 
         }
         return [] ;
@@ -424,6 +432,42 @@ function _checkUndecodableBytes(source:Bytes, sourceStart?:Nullable<number>, sou
 function _isHighSurrogate(u:number):boolean { return u >= 0xD800 && u <= 0xDBFF ; }
 function _isLowSurrogate(u:number):boolean  { return u >= 0xDC00 && u <= 0xDFFF ; }
 
+// the characters beyond U+007F are dropped, like the loaded charsets drop their missing characters
+// (Buffer gave their latin1 byte, or the low byte of their UTF-16 code units). In UTF-8, they (and the
+// lone surrogates, which become U+FFFD) give at least two bytes, all beyond 0x7F: as many UTF-8 bytes
+// as code units means pure ASCII. encodeInto() writes into a buffer of one byte per code unit and stops
+// before a character which does not fit: it reads the whole string only if it is pure ASCII, in one
+// native pass (Buffer.from(s, 'utf8') makes two of them). TextEncoder is not everywhere (eg. QuickJS)
+const _utf8Encoder:TextEncoder|undefined = typeof TextEncoder === 'function' ? new TextEncoder() : undefined ;
+
+function _asciiBytes(s:string):Buffer {
+    const len = s.length ;
+    let buf:Buffer, n = 0, rest:Buffer ;
+    if ($ok(_utf8Encoder)) {
+        buf = Buffer.allocUnsafe(len) ;
+        const { read, written } = _utf8Encoder!.encodeInto(s, buf) ;
+        if (read === len) { return buf ; }
+        // the bytes written are kept, those beyond 0x7F being dropped, and the rest of the string is encoded
+        if (read === written) { n = written ; } // a pure ASCII beginning
+        else { n = _keepASCIIBytes(buf, written, buf, 0) ; }
+        rest = Buffer.from(s.slice(read), 'utf8') ;
+    }
+    else {
+        buf = rest = Buffer.from(s, 'utf8') ;
+        if (buf.length === len) { return buf ; }
+    }
+    // there are never more ASCII bytes than code units: the ones of the rest fit in buf
+    return buf.subarray(0, _keepASCIIBytes(rest, rest.length, buf, n)) ;
+}
+
+// copies the bytes below 0x80 of source[0, end) to target from index n (0 when source is target)
+// and returns the next index of target
+function _keepASCIIBytes(source:Uint8Array, end:number, target:Uint8Array, n:number):number {
+    // an indexed loop: a for...of loop on a Buffer is about ten times slower
+    for (let i = 0 ; i < end ; i++) { const b = source[i] ; if (b < 0x80) { target[n++] = b ; } }
+    return n ;
+}
+
 // index of the first character beyond max (a code point), or -1
 function _codePointAboveIndex(source:string, max:number, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
     const [, start, end,] = $lse(source, sourceStart, sourceEnd) ;
@@ -435,19 +479,36 @@ function _codePointAboveIndex(source:string, max:number, sourceStart?:Nullable<n
     return -1 ;
 }
 
-// index of the first lone surrogate (which UTF-8 and UTF-16 would replace by U+FFFD), or -1
-function _loneSurrogateIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
-    const [, start, end,] = $lse(source, sourceStart, sourceEnd) ;
-    for (let i:number = start ; i < end ; ) {
-        // codePointAt() gives the code point of a surrogate pair, and the surrogate itself if it is alone
-        const cp = source.codePointAt(i)! ;
-        if (cp >= 0xD800 && cp <= 0xDFFF) { return i ; }
-        // a pair cut by the end of the range is a lone surrogate in this range
-        if (cp > 0xFFFF && i + 1 >= end) { return i ; }
-        i += cp > 0xFFFF ? 2 : 1 ;
-    }
-    return -1 ;
+// a character beyond U+00FF. Its UTF-16 code unit is beyond 0xFF too (a surrogate for an astral
+// character), so the first one found by the regular expression is the first character beyond U+00FF
+const __TSNotLatin1Regex = /[\u0100-\uFFFF]/ ;
+// a lone surrogate: with the u flag, the two surrogates of a pair are one character, which does not match
+const __TSLoneSurrogateRegex = /[\uD800-\uDFFF]/u ;
+
+// index (in source) of the first match of regex in the range, or -1 (at once if noMatch() says so).
+// Much faster than a loop on the code points: V8 answers without reading a string it stores with one
+// byte per character (the usual case), and scans the other ones natively
+function _rangeSearch(source:string, regex:RegExp, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>, noMatch?:(s:string) => boolean):number {
+    const [len, start, end,] = $lse(source, sourceStart, sourceEnd) ;
+    if (start >= end) { return -1 ; }
+    const s = start === 0 && end === len ? source : source.slice(start, end) ;
+    if (noMatch?.(s)) { return -1 ; }
+    const i = s.search(regex) ;
+    return i < 0 ? -1 : start + i ;
 }
+
+// String.prototype.isWellFormed() (ES2024, missing in some engines) is about six times faster than
+// the unicode regular expression on a text with characters beyond U+00FF
+function _isWellFormed(s:string):boolean { return (s as { isWellFormed?: () => boolean }).isWellFormed?.() === true ; }
+
+// same result as _codePointAboveIndex(source, 0xFF...)
+function _latin1UnencodableIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number
+{ return _rangeSearch(source, __TSNotLatin1Regex, sourceStart, sourceEnd) ; }
+
+// index of the first lone surrogate (which UTF-8 replaces by U+FFFD), or -1. A pair cut by a bound
+// of the range is a lone surrogate in this range (the range is searched as a string of its own)
+function _loneSurrogateIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number
+{ return _rangeSearch(source, __TSLoneSurrogateRegex, sourceStart, sourceEnd, _isWellFormed) ; }
 
 function _byteAboveIndex(source:Bytes, max:number, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
     const [, start, end,] = $lse(source, sourceStart, sourceEnd) ;
@@ -455,10 +516,15 @@ function _byteAboveIndex(source:Bytes, max:number, sourceStart?:Nullable<number>
     return -1 ;
 }
 
+// Node (18.14+) checks UTF-8 natively, many times faster than the loop below: it is used to accept a valid
+// typed array at once. Not in the Buffer of the browsers (feross/buffer) nor in QuickJS: the loop does it all
+const _nativeIsUtf8:((b:Uint8Array) => boolean)|undefined = typeof nodeBuffer.isUtf8 === 'function' ? nodeBuffer.isUtf8 : undefined ;
+
 // index of the first byte which does not start a valid UTF-8 sequence (no truncated or overlong
 // sequence, no surrogate, nothing beyond U+10FFFF), or -1
 function _utf8UndecodableIndex(source:Bytes, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
     const [, start, end,] = $lse(source, sourceStart, sourceEnd) ;
+    if (_nativeIsUtf8 && source instanceof Uint8Array && _nativeIsUtf8(source.subarray(start, end))) { return -1 ; }
     let i:number = start ;
     while (i < end) {
         const n = source[i] <= 0x7F ? 1 : _utf8SequenceLength(source, i, end) ;
@@ -481,30 +547,29 @@ function _utf16UndecodableIndex(source:Bytes, sourceStart:Nullable<number>, sour
     return i < end ? i : -1 ; // an odd last byte
 }
 
-// index of the first character which is not part of a valid base64 (or base64url) text, or -1.
-// As with Buffer, the padding is optional and the ASCII spaces (eg. line breaks) are ignored
-function _base64UnencodableIndex(source:string, url:boolean, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
+// index of the first character which is not part of a valid base64 (or base64url) text, or -1 (see $decodeBase64())
+function _base64UnencodableIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
     const [, start, end,] = $lse(source, sourceStart, sourceEnd) ;
-    const alphabet = url ? /[A-Za-z0-9_-]/ : /[A-Za-z0-9+/]/ ;
-    let significant = 0, padding = 0, last = -1 ;
-    for (let i = start ; i < end ; i++) {
-        const c = source[i] ;
-        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { continue ; }
-        if (c === '=') {
-            padding++ ;
-            if (padding > 2) { return i ; }
-        }
-        else if (padding > 0 || !alphabet.test(c)) { return i ; } // nothing but '=' after the padding
-        else { significant++ ; last = i ; }
-    }
-    return significant % 4 === 1 ? last : -1 ; // a single last character cannot give a byte
+    return __base64InvalidIndex(source, start, end) ;
 }
 
-// index of the first character which is not part of an even number of hexadecimal digits, or -1
+// index of the first character which is not part of an even number of hexadecimal digits, or -1. The
+// white spaces at the start and at the end of the range are ignored (see $bufferFromHexaString())
 function _hexaUnencodableIndex(source:string, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):number {
-    const [, start, end,] = $lse(source, sourceStart, sourceEnd) ;
+    const [, rangeStart, rangeEnd,] = $lse(source, sourceStart, sourceEnd) ;
+    const start = __hexaFirst(source, rangeStart, rangeEnd), end = __hexaLast(source, start, rangeEnd) ;
     for (let i = start ; i < end ; i++) { if (!/[0-9A-Fa-f]/.test(source[i])) { return i ; } }
     return (end - start) % 2 ? end - 1 : -1 ;
+}
+
+// the bytes of an even number of hexadecimal digits between optional white spaces, a TSError for any other text
+function _hexaBytes(source:string, start:number, end:number):Bytes {
+    const bytes = __hexaToBuffer(source, start, end) ;
+    if (bytes) { return bytes ; }
+    const i = _hexaUnencodableIndex(source, start, end) ;
+    const c = String.fromCodePoint(source.codePointAt(i)!) ;
+    if (/[0-9A-Fa-f]/.test(c)) { TSError.throw('TSCharset.stringToBytes(): odd number of hexadecimal digits', { index:i }) ; }
+    TSError.throw(`TSCharset.stringToBytes(): invalid hexadecimal character '${c}' at index ${i}`, { index:i }) ;
 }
 
 interface CharsetDefinition  {

@@ -1,9 +1,9 @@
 import { TSServer, TSServerLogLevel, TSServerLogType, TSServerOptions } from "../src/tsserver";
-import { $UUID, $keys, $length, $string, $value } from "../src/commons";
+import { $UUID, $keys, $length, $ok, $string, $value } from "../src/commons";
 
 import { TSTest } from '../src/tstester';
 import { $absolute, $filename, $path, $readBuffer } from "../src/fs";
-import { Languages, TSDictionary, uint16 } from "../src/types";
+import { Languages, TSCountrySet, TSDictionary, uint16 } from "../src/types";
 import { $inbrowser, $jsonparse, $readStreamBuffer } from "../src/utils";
 import { Resp, RespType, TSRequest, Verb } from "../src/tsrequest";
 import { TSError } from "../src/tserrors";
@@ -13,10 +13,13 @@ import { TSStaticWebsite } from "../src/tsserver_websites";
 import { PassThrough } from "stream";
 import { connect as netConnect, createServer as createNetServer } from "net";
 import { get as httpGet, request as httpRequest } from "http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { parserStructureTestDefinition, parserStructureTestInterpretation, parserStructureTestValue } from "./tsparser.test";
-import { TSObjectNode, TSParser } from "../src/tsparser";
+import { TSCase, TSObjectNode, TSParser } from "../src/tsparser";
+import { $jsonSchema, TSJSONSchemaOptions } from "../src/tsjsonschema";
+import { $openAPIDocument } from "../src/tsopenapi";
+import { $yaml } from "../src/yaml";
 import { TSColor } from "../src/tscolor";
 import { TSCountry } from "../src/tscountry";
 import { $decodeBase64 } from "../src/data";
@@ -236,10 +239,144 @@ export const serverGroups = [
             t.expect0(new TSServerEndPoint('/a/b', sameCallFunction).isStatic).true() ;
             t.expect1(new TSServerEndPoint('/a/{id:int}', sameCallFunction).isStatic).false() ;
         }) ;
+    }),
+    TSTest.group("OpenAPI 3.1: $jsonSchema() and $openAPIDocument()", async (group) => {
+        const js = (n:any, o?:TSJSONSchemaOptions) => $jsonSchema(n, o) ;
+        const leafTypes = ['boolean', 'charset', 'color', 'continent', 'country', 'currency', 'data', 'date', 'email', 'hexa', 
+                           'int', 'int8', 'int16', 'int32', 'ipaddress', 'ipv4', 'ipv6', 'jsdate', 'language', 'native', 'number', 
+                           'paper', 'path', 'phone', 'string', 'uint8', 'uint16', 'uint32', 'unsigned', 'uuid', 'url'] ;
+
+        group.unary('leaf types', async (t) => {
+            t.expect0(leafTypes.filter(lt => !$ok(js(lt)?.type) || !$ok(js(lt + '!')?.type))).is([]) ; // every leaf type is mapped
+            t.expect1(js('int8')).is({ type:'integer', minimum:-128, maximum:127 }) ;
+            t.expect2(js('uint16!')).is({ type:'integer', minimum:0, maximum:65535 }) ;
+            t.expect3([js('email'), js('url'), js('uuid'), js('ipv4'), js('ipv6')]).is(['email', 'uri', 'uuid', 'ipv4', 'ipv6'].map(f => ({ type:'string', format:f }))) ;
+            t.expect4(js('jsdate', { output:true })).is({ type:'string', format:'date-time' }) ;
+            t.expect5([js('data'), js('data', { context:'url' })]).is([{ type:'string', contentEncoding:'base64' }, { type:'string', contentEncoding:'base64url' }]) ;
+            t.expect6(js('hexa')?.pattern).is('^(?:[0-9A-Fa-f]{2})*$') ;
+            t.expect7(js('ipaddress')).is({ type:'string', anyOf:[{ format:'ipv4' }, { format:'ipv6' }] }) ;
+            t.expect8([js('boolean'), js('number'), js('native'), js('string')]).is([{ type:'boolean' }, { type:'number' }, { type:['string', 'number', 'boolean'] }, { type:'string' }]) ;
+            const country = js('country')! ;
+            t.expect9([country.type, country.enum.length, country.enum.includes('FR'), country.description.includes('alpha-3')]).is(['string', TSCountrySet.size, true, true]) ;
+            t.expectA(js('country', { output:true })?.description).is('an ISO 3166-1 alpha-2 country code') ;
+            t.expectB(js('continent')?.enum).is(['AF', 'AN', 'AS', 'EU', 'NA', 'OC', 'SA']) ;
+            t.expectC([js('paper')?.enum.includes('a4'), js('currency')?.enum.includes('EUR'), js('language')?.enum.includes('fr')]).is([true, true, true]) ;
+            t.expectD(js('unknowntype')).null() ;
+            t.expectE(js(null)).null() ;
+            t.expectF(js('string', { schemaURI:true })).is({ $schema:'https://json-schema.org/draft/2020-12/schema', type:'string' }) ;
+        }) ;
+
+        group.unary('extended leaves: defaults, enumerations, options and specific functions', async (t) => {
+            t.expect0(js({ _type:'int16', _default:3 })).is({ type:'integer', minimum:-32768, maximum:32767, default:3 }) ;
+            t.expect1(js({ _type:'string', _enum:['a', 'b'] })).is({ type:'string', enum:['a', 'b'] }) ;
+            const tagged = { _type:'int', _enum:{ low:1, high:2 } } ;
+            t.expect2(js(tagged)).is({ type:['string', 'integer'], enum:['low', 'high', 1, 2] }) ; // the tags and the values are accepted
+            t.expect3(js(tagged, { output:true })).is({ type:'integer', enum:[1, 2] }) ;
+            t.expect4(js({ ...tagged, _exportAsEnum:true }, { output:true })).is({ type:'string', enum:['low', 'high'] }) ;
+            t.expect5(js({ _type:'path', _options:{ absolute:true } })).is({ type:'string', description:'a file path', pattern:'^/' }) ;
+            const checked = js({ _type:'string', _checker:(v:any) => v.length > 2 })! ;
+            t.expect6([checked.type, checked.description.includes('specific')]).is(['string', true]) ;
+            t.expect7(js({ _type:'country', _default:'fra' })?.default).is('fra') ;
+        }) ;
+
+        group.unary('objects, arrays and dictionaries', async (t) => {
+            const node:TSObjectNode = { name:'string!', age:'uint8', tags:['string', 1, 3], list:{ _itemsType:'int8', _max:2 } } ;
+            t.expect0(js(node)).is({ 
+                type:'object', 
+                properties:{
+                    name:{ type:'string' }, age:{ type:'integer', minimum:0, maximum:255 },
+                    tags:{ type:'array', items:{ type:'string' }, minItems:1, maxItems:3 },
+                    list:{ type:'array', items:{ type:'integer', minimum:-128, maximum:127 }, maxItems:2 }
+                }, 
+                required:['name', 'tags'],
+                additionalProperties:false
+            }) ;
+            t.expect1(js({ _acceptsUncheckedItems:true, n:'int' })?.additionalProperties).true() ;
+            t.expect2(js({ _keysType:'uint16', _valueItemsType:'email' })).is({ 
+                type:'object', propertyNames:{ type:'string', pattern:'^[0-9]+$' }, additionalProperties:{ type:'string', format:'email' } 
+            }) ;
+            t.expect3(js({ _keysType:'country', _valueItemsType:'int', _mandatory:true })?.minProperties).is(1) ;
+            const aliased:TSObjectNode = { _outputAliases:new Map([['name', 'Name']]), _aliases:new Map([['nom', 'name']]), name:'string!' } ;
+            t.expect4(js(aliased)?.properties).is({ name:{ type:'string' } }) ;
+            t.expect5(js(aliased)?.description).is("accepted aliases: 'nom' for 'name'") ;
+            t.expect6(js(aliased, { output:true })).is({ type:'object', properties:{ Name:{ type:'string' } }, required:['Name'], additionalProperties:false }) ;
+            t.expect7(js({ _keysCase:TSCase.lowercase, Name:'string' })?.properties).is({ name:{ type:'string' } }) ;
+            t.expect8(js({ a:'foo' })).null() ;
+            t.expect9(js(TSParser.define([{ x:'uint8' }])!)).is({ type:'array', items:{ type:'object', properties:{ x:{ type:'integer', minimum:0, maximum:255 } }, additionalProperties:false } }) ;
+        }) ;
+
+        group.unary('OpenAPI document of end points definitions', async (t) => {
+            const doc = $openAPIDocument(openAPITestDefinitions, { title:'Test API', version:'1.0.0', description:'a test' }, { servers:[{ url:'http://localhost:8421' }] }) ;
+            t.expect0([doc.openapi, doc.info, doc.servers]).is(['3.1.0', { title:'Test API', version:'1.0.0', description:'a test' }, [{ url:'http://localhost:8421' }]]) ;
+            t.expect1(Object.keys(doc.paths)).is(['/v{vers}/users/{id}', '/ping']) ;
+            const user = doc.paths['/v{vers}/users/{id}'] ;
+            t.expect2(Object.keys(user)).is(['get', 'put']) ;
+            t.expect3(user.get.parameters).is([
+                { name:'vers', in:'path', required:true, schema:{ type:'integer', minimum:0, maximum:255 } },
+                { name:'id', in:'path', required:true, schema:{ type:'string' } },
+                { name:'full', in:'query', required:false, schema:{ type:'boolean' } },
+                { name:'fields', in:'query', required:false, schema:{ type:'array', items:{ type:'string' } }, style:'form', explode:true },
+                { name:'limit', in:'query', required:true, schema:{ type:'integer', minimum:0, maximum:255 } }
+            ]) ;
+            t.expect4([user.get.summary, user.get.tags, user.get.operationId, user.get.deprecated]).is(['Get a user', ['users'], 'getUser', undefined]) ;
+            t.expect5(user.get.responses['200'].content['application/json'].schema).is({ 
+                type:'object', properties:{ id:{ type:'string', format:'uuid' }, Name:{ type:'string' } }, required:['id'], additionalProperties:false 
+            }) ;
+            t.expect6(user.get.responses.default.content['application/json'].schema).is({ $ref:'#/components/schemas/TSServerError' }) ;
+            t.expect7(user.put.requestBody).is({ required:true, content:{ 'application/json':{ schema:{ 
+                type:'object', properties:{ name:{ type:'string' } }, required:['name'], additionalProperties:false 
+            } } } }) ;
+            t.expect8([user.put.deprecated, user.put.responses['200']]).is([true, { description:'Successful response' }]) ;
+            t.expect9(doc.paths['/ping']).is({ get:{ responses:{ 
+                '200':{ description:'Successful response' }, 
+                default:{ description:'Error response', content:{ 'application/json':{ schema:{ $ref:'#/components/schemas/TSServerError' } } } } 
+            } } }) ;
+            t.expectA(doc.components.schemas.TSServerError.required).is(['status', 'error']) ;
+            t.expectB(() => $openAPIDocument(openAPITestDefinitions, { title:'', version:'1' })).toThrow() ;
+            t.expectC(() => $openAPIDocument({ '/x':{ GET:{ controller:sameCallFunction, body:{ a:'foo' } } } } as any, { title:'x', version:'1' })).toThrow() ;
+            t.expectD($openAPIDocument(null, { title:'x', version:'1' }).paths).is({}) ;
+            const info = { title:'Test API', version:'1.0.0' } ;
+            const plain = $openAPIDocument(openAPITestDefinitions, info, { format:'object' }) ;
+            t.expectE($openAPIDocument(openAPITestDefinitions, info, { format:'json' })).is(JSON.stringify(plain, undefined, 2)) ;
+            t.expectF($openAPIDocument(openAPITestDefinitions, info, { format:'yaml' })).is($yaml(plain)) ;
+            t.expectG(() => $openAPIDocument(openAPITestDefinitions, info, { format:'xml' as any })).toThrow() ;
+        }) ;
     })
 ];
 
 if (!$inbrowser()) {
+    serverGroups.push(TSTest.group("TSServer — openAPI option serves the OpenAPI document", async (group) => {
+        const port = 8421 as uint16 ;
+        const info = { title:'Test API', version:'1.0.0' } ;
+        group.unary('GET /openapi.json and /openapi.yaml', async (t) => {
+            t.expect0(await TSServer.start(openAPITestDefinitions, { port, openAPI:{ info }, log: { level:TSServerLogLevel.None } })).is(TSServerStartStatus.HTTP) ;
+            try {
+                const [status, body, type] = await rawTextRequest(port, 'GET', '/openapi.json') ;
+                t.expect1([status, type]).is([Resp.OK, 'application/json']) ;
+                t.expect2($jsonparse(body)).is($openAPIDocument(openAPITestDefinitions, info)) ;
+                t.expect3((await rawTextRequest(port, 'GET', '/OpenAPI.json'))[0]).is(Resp.OK) ;
+                t.expect4((await rawTextRequest(port, 'POST', '/openapi.json'))[0]).is(Resp.NotFound) ;
+                t.expect5(await rawRequest(port, 'GET', '/ping')).is([Resp.OK, { pong:true }]) ;
+                t.expectD(await rawTextRequest(port, 'GET', '/openapi.yaml')).is([Resp.OK, $openAPIDocument(openAPITestDefinitions, info, { format:'yaml' }), 'application/yaml']) ;
+            }
+            finally { await TSServer.stop() ; }
+            t.expect6(await TSServer.start(openAPITestDefinitions, { port, openAPI:{ info, path:'/doc/api.json' }, log: { level:TSServerLogLevel.None } })).is(TSServerStartStatus.HTTP) ;
+            try {
+                t.expect7((await rawTextRequest(port, 'GET', '/doc/api.json'))[0]).is(Resp.OK) ;
+                t.expectE((await rawTextRequest(port, 'GET', '/doc/api.yaml'))[0]).is(Resp.OK) ;
+                t.expect8((await rawTextRequest(port, 'GET', '/openapi.json'))[0]).is(Resp.NotFound) ;
+            }
+            finally { await TSServer.stop() ; }
+            // without the option, there is no document
+            t.expect9(await TSServer.start(openAPITestDefinitions, { port, log: { level:TSServerLogLevel.None } })).is(TSServerStartStatus.HTTP) ;
+            try { t.expectA((await rawTextRequest(port, 'GET', '/openapi.json'))[0]).is(Resp.NotFound) ; }
+            finally { await TSServer.stop() ; }
+            // bad options are start errors
+            t.expectB(await TSServer.start(openAPITestDefinitions, { port, openAPI:{ info, path:'x' }, log: { level:TSServerLogLevel.None } }) instanceof TSError).true() ;
+            t.expectC(await TSServer.start(openAPITestDefinitions, { port, openAPI:{ info:{ title:'x' } as any }, log: { level:TSServerLogLevel.None } }) instanceof TSError).true() ;
+        }) ;
+    })) ;
+
     serverGroups.push(TSTest.group("TSServer — end points routing with encoded paths and case", async (group) => {
         const port = 8415 as uint16 ;
         const echo = async (r:TSServerRequest, resp:TSServerResponse) => { resp.returnObject({ p:r.parameters }) ; } ;
@@ -274,6 +411,119 @@ if (!$inbrowser()) {
                 t.expectB((await fetch('/p/bob'))[1]).is({ p:{ name:'bob' } }) ;
             }
             finally { await TSServer.stop() ; }
+        }) ;
+    })) ;
+
+    serverGroups.push(TSTest.group("TSServer — before and after hooks (middlewares)", async (group) => {
+        const port = 8420 as uint16 ;
+        const calls:string[] = [] ;
+        const afters:any[] = [] ;
+        const logged:string[] = [] ;
+        const sharedContext:TSDictionary = { shared:1 } ;
+        const noHookContext:TSDictionary = { n:0 } ;
+        const tag = (s:string) => async () => { calls.push(s) ; } ;
+        const ok = async (_r:TSServerRequest, resp:TSServerResponse) => { calls.push('controller') ; resp.returnString('ok') ; } ;
+        const endpoints:any = {
+            '/order': { GET:{
+                controller:async (_r:TSServerRequest, resp:TSServerResponse, ctx?:TSDictionary) => {
+                    calls.push('controller') ;
+                    resp.returnObject({ user:$value(ctx?.user, null), shared:ctx?.shared, same:ctx === sharedContext }) ;
+                },
+                context:sharedContext,
+                before:[async (_r:TSServerRequest, _p:TSServerResponse, ctx:TSDictionary) => { calls.push('ep-before1') ; ctx.user = 'bob' ; }, tag('ep-before2')],
+                after:async (_r:TSServerRequest, _p:TSServerResponse, ctx:TSDictionary, e?:any) => { calls.push(`ep-after:${ctx.user}`) ; afters.push(e) ; }
+            }},
+            '/auth': { POST:{
+                controller:async (r:TSServerRequest, resp:TSServerResponse) => { calls.push('controller') ; resp.returnObject({ n:r.body.n }) ; },
+                body:{ n:'int!' },
+                before:async (r:TSServerRequest, resp:TSServerResponse) => {
+                    calls.push(`auth:${r.body === undefined}`) ; // the body is not parsed yet
+                    if (r.message.headers['authorization'] !== 'Bearer ok') { resp.returnObject({ error:'unauthorized' }, Resp.Unauthorized) ; }
+                }
+            }},
+            '/deny': { GET:{ controller:ok, before:[async () => false, tag('never')] } },
+            '/throw': { GET:{ controller:ok, before:async () => { TSError.throw('payment needed', Resp.PaymentRequired) ; } } },
+            '/fail': { GET:{ controller:async () => { calls.push('controller') ; TSError.throw('conflict', Resp.Conflict) ; } } },
+            '/afterthrow': { GET:{ controller:ok, after:async () => { throw new Error('after failure') ; } } },
+            '/nohook': async (_r:TSServerRequest, resp:TSServerResponse, ctx?:TSDictionary) => { resp.returnObject({ same:ctx === noHookContext }) ; },
+        } ;
+        endpoints['/nohook'] = { GET:{ controller:endpoints['/nohook'], context:noHookContext } } ;
+        const options:TSServerOptions = {
+            port,
+            before:tag('g-before'),
+            after:[async (_r:TSServerRequest, resp:TSServerResponse, _c:TSDictionary, e?:any) => { calls.push(`g-after:${resp.response.statusCode}`) ; afters.push(e) ; }],
+            log: { level:TSServerLogLevel.Errors, logger:async (type, message) => { if (type === TSServerLogType.Error) { logged.push(message) ; } } }
+        } ;
+        const post = (path:string, body:string, headers:TSDictionary<string>) => new Promise<[number, any]>((resolve, reject) => {
+            const req = httpRequest({ host:'localhost', port, method:'POST', path, agent:false, headers:{ 'content-type':'application/json', ...headers } }, res => {
+                let text = '' ;
+                res.on('data', d => { text += d ; }) ;
+                res.on('end', () => resolve([$value(res.statusCode, 0), $jsonparse(text)])) ;
+            }) ;
+            req.on('error', reject) ;
+            req.end(body) ;
+        }) ;
+        const reset = () => { calls.length = 0 ; afters.length = 0 ; } ;
+
+        group.unary('hooks order, stops, errors and per request context', async (t) => {
+            t.expect0(await TSServer.start(endpoints, options)).is(TSServerStartStatus.HTTP) ;
+            try {
+                // order and per request context enrichment, the end point context is not modified
+                t.expect1(await rawRequest(port, 'GET', '/order')).is([Resp.OK, { user:'bob', shared:1, same:false }]) ;
+                t.expect2(calls).is(['g-before', 'ep-before1', 'ep-before2', 'controller', 'ep-after:bob', 'g-after:200']) ;
+                t.expect3(afters).is([undefined, undefined]) ;
+                t.expect4(sharedContext).is({ shared:1 }) ;
+
+                // a before hook which sends its own response stops the processing before the body validation
+                reset() ;
+                t.expect5(await post('/auth', '{"n":"x"}', {})).is([Resp.Unauthorized, { error:'unauthorized' }]) ;
+                t.expect6(calls).is(['g-before', 'auth:true', 'g-after:401']) ;
+                reset() ;
+                t.expect7((await post('/auth', '{"n":"x"}', { authorization:'Bearer ok' }))[0]).is(Resp.BadRequest) ;
+                t.expect8(await post('/auth', '{"n":3}', { authorization:'Bearer ok' })).is([Resp.OK, { n:3 }]) ;
+                t.expect9(calls).is(['g-before', 'auth:true', 'g-after:400', 'g-before', 'auth:true', 'controller', 'g-after:200']) ;
+                t.expectA(afters[0]?.status).is(Resp.BadRequest) ; // the validation error is given to the after hooks
+
+                // returning false without a response gives an empty 403
+                reset() ;
+                t.expectB(await rawTextRequest(port, 'GET', '/deny')).is([Resp.Forbidden, '', '']) ;
+                t.expectC(calls).is(['g-before', 'g-after:403']) ;
+
+                // a throwing before hook is a controller error
+                reset() ;
+                const thrown = await rawRequest(port, 'GET', '/throw') ;
+                t.expectD([thrown[0], thrown[1].error]).is([Resp.PaymentRequired, 'payment needed']) ;
+                t.expectE(calls).is(['g-before', 'g-after:402']) ;
+                t.expectF(afters[0]?.message).is('payment needed') ;
+
+                // a controller error is given to the after hooks, once its response is sent
+                reset() ;
+                t.expectG((await rawRequest(port, 'GET', '/fail'))[0]).is(Resp.Conflict) ;
+                t.expectH(calls).is(['g-before', 'controller', 'g-after:409']) ;
+                t.expectI(afters[0]?.message).is('conflict') ;
+
+                // a throwing after hook does not change the response, it is logged
+                reset() ;
+                t.expectJ(await rawTextRequest(port, 'GET', '/afterthrow')).is([Resp.OK, 'ok', 'text/plain']) ;
+                t.expectK(calls).is(['g-before', 'controller', 'g-after:200']) ;
+                t.expectL(logged.length === 1 && logged[0].includes('after failure')).true() ;
+            }
+            finally { await TSServer.stop() ; }
+        }) ;
+
+        group.unary('without hooks the controller receives the end point context itself', async (t) => {
+            t.expect0(await TSServer.start(endpoints, { port, log: { level:TSServerLogLevel.None } })).is(TSServerStartStatus.HTTP) ;
+            try {
+                t.expect1(await rawRequest(port, 'GET', '/nohook')).is([Resp.OK, { same:true }]) ;
+                // the end point hooks still work without global hooks
+                reset() ;
+                t.expect2((await rawRequest(port, 'GET', '/order'))[1]).is({ user:'bob', shared:1, same:false }) ;
+                t.expect3(calls).is(['ep-before1', 'ep-before2', 'controller', 'ep-after:bob']) ;
+            }
+            finally { await TSServer.stop() ; }
+            // invalid hooks are refused
+            t.expect4(await TSServer.start(endpoints, { port, before:[42 as any], log: { level:TSServerLogLevel.None } }) instanceof TSError).true() ;
+            t.expect5(await TSServer.start({ '/x':{ GET:{ controller:ok, after:'x' as any } } }, { port, log: { level:TSServerLogLevel.None } }) instanceof TSError).true() ;
         }) ;
     })) ;
 
@@ -403,9 +653,8 @@ if (!$inbrowser()) {
                 content(ws, '/a.html') ; content(ws, '/b.html') ; content(ws, '/a.html') ;
                 content(ws, '/c.html') ;
                 t.expect4([...(ws as any)._cache.keys()].map((p:string) => $filename(p))).is(['a.html', 'c.html']) ;
-                writeFileSync($path(site, 'a.html'), 'A') ;
                 writeFileSync($path(site, 'b.html'), 'B') ;
-                t.expect5(content(ws, '/a.html')).is('a') ;              // served from the cache
+                t.expect5(content(ws, '/a.html')).is('a') ;              // unchanged: served from the cache
                 t.expect6(content(ws, '/b.html')).is('B') ;              // evicted, read again
                 t.expect7(content(ws, '/big.html').length).is(100) ;     // too big to be cached
                 t.expect8([...(ws as any)._cache.keys()].map((p:string) => $filename(p))).is(['a.html', 'b.html']) ;
@@ -425,6 +674,64 @@ if (!$inbrowser()) {
                 t.expectD(content(none, '/later.html')).is('later') ;
                 t.expectE((none as any)._cache).undef() ;
                 t.expectF((none as any)._blacklisted).undef() ;
+            }
+            finally { rmSync(dir, { recursive:true, force:true }) ; }
+        }) ;
+    })) ;
+
+    serverGroups.push(TSTest.group("TSStaticWebsite — conditional requests and modified files", async (group) => {
+        const port = 8419 as uint16 ;
+        const fetch = (path:string, headers:TSDictionary<string> = {}) => new Promise<[number, TSDictionary, string]>((resolve, reject) => {
+            httpGet({ host:'localhost', port, path, headers, agent:false }, res => {
+                let body = '' ;
+                res.on('data', d => { body += d ; }) ;
+                res.on('end', () => resolve([$value(res.statusCode, 0), res.headers, body])) ;
+            }).on('error', reject) ;
+        }) ;
+        const status = async (headers:TSDictionary<string>) => (await fetch('/page.html', headers))[0] ;
+
+        group.unary('validators, 304 responses, Cache-Control and modified files', async (t) => {
+            const dir = mkdtempSync($path(tmpdir(), 'tsws-')) ;
+            const file = $path(dir, 'page.html') ;
+            writeFileSync(file, 'v1') ;
+            const mtime = new Date('2026-01-02T03:04:05.678Z') ;
+            utimesSync(file, mtime, mtime) ;
+            try {
+                const webSites = { '/':dir, '/cc':{ folder:dir, cacheControl:'max-age=60' } } ;
+                t.expect0(await TSServer.start({}, { port, log: { level: TSServerLogLevel.None }, webSites })).is(TSServerStartStatus.HTTP) ;
+                try {
+                    const [s1, h1, b1] = await fetch('/page.html') ;
+                    const etag = $string(h1.etag) ;
+                    const lastModified = 'Fri, 02 Jan 2026 03:04:05 GMT' ;
+                    t.expect1([s1, b1, h1['cache-control'], h1['last-modified']]).is([Resp.OK, 'v1', 'no-cache', lastModified]) ;
+                    t.expect2(/^W\/"2-[0-9a-f]+"$/.test(etag)).true() ;
+
+                    const [s2, h2, b2] = await fetch('/page.html', { 'If-None-Match':etag }) ;
+                    t.expect3([s2, b2, h2.etag, h2['last-modified'], h2['cache-control']]).is([Resp.NotModified, '', etag, lastModified, 'no-cache']) ;
+                    // list form, weak comparison, '*', If-None-Match takes precedence over If-Modified-Since
+                    t.expect4(await status({ 'If-None-Match':`"x", ${etag.slice(2)}` })).is(Resp.NotModified) ;
+                    t.expect5(await status({ 'If-None-Match':'*' })).is(Resp.NotModified) ;
+                    t.expect6(await status({ 'If-None-Match':'"x"', 'If-Modified-Since':lastModified })).is(Resp.OK) ;
+                    // If-Modified-Since has a second precision
+                    t.expect7(await status({ 'If-Modified-Since':lastModified })).is(Resp.NotModified) ;
+                    t.expect8(await status({ 'If-Modified-Since':'Sat, 01 Jan 2050 00:00:00 GMT' })).is(Resp.NotModified) ;
+                    t.expect9(await status({ 'If-Modified-Since':'Fri, 02 Jan 2026 03:04:04 GMT' })).is(Resp.OK) ;
+                    t.expectA(await status({ 'If-Modified-Since':'not a date' })).is(Resp.OK) ;
+
+                    // a file modified on disk (here with the same size) used to be served from the cache in its old version
+                    writeFileSync(file, 'v2') ;
+                    const later = new Date(mtime.getTime() + 10000) ;
+                    utimesSync(file, later, later) ;
+                    const [s3, h3, b3] = await fetch('/page.html', { 'If-None-Match':etag }) ;
+                    t.expectB([s3, b3]).is([Resp.OK, 'v2']) ;
+                    t.expectC(h3.etag !== etag).true() ;
+
+                    const [s4, h4] = await fetch('/cc/page.html') ;
+                    t.expectD([s4, h4['cache-control']]).is([Resp.OK, 'max-age=60']) ;
+                    rmSync(file) ;
+                    t.expectE(await status({})).is(Resp.NotFound) ;
+                }
+                finally { await TSServer.stop() ; }
             }
             finally { rmSync(dir, { recursive:true, force:true }) ; }
         }) ;
@@ -1419,3 +1726,16 @@ function _waitingEndPoints() {
 
 // @ts-ignore
 const sameCallFunction = async (req: TSServerRequest, res: TSServerResponse) => { };
+
+const openAPITestDefinitions:TSDictionary<TSEndpointsDefinition> = {
+    '/v{vers:uint8}/users/{id}': {
+        GET:{ 
+            controller:sameCallFunction, 
+            query:{ full:'boolean', fields:['string'], limit:'uint8!' } as any, 
+            response:{ id:'uuid!', name:'string', _outputAliases:new Map([['name', 'Name']]) },
+            summary:'Get a user', tags:['users'], operationId:'getUser'
+        },
+        PUT:{ controller:sameCallFunction, body:{ name:'string!', _mandatory:true }, deprecated:true }
+    },
+    '/ping': async (_r:TSServerRequest, resp:TSServerResponse) => { resp.returnObject({ pong:true }) ; }
+} ;

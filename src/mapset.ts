@@ -2,7 +2,7 @@ import { Comparison, Nullable, Same, UINT_MIN, uint, TSDictionary } from "./type
 import { $string } from "./commons";
 import { $issafekey, $ok, $strlen } from "./core";
 import { $mapequal, $setequal } from "./compare";
-import { TSFusionEnumeration } from "./tsfusionnode";
+import { __mapFusionEnumeration, __setFusionEnumeration, TSFusionEnumeration } from "./tsfusionnode";
 import { TSObject } from "./tsobject";
 import { $declareAccessor, $declareMethods } from "./object";
 
@@ -75,7 +75,7 @@ $declareAccessor(Set, { element:'length', configurable:true, getter:function<T>(
 $declareMethods(Set, {
     compare<T>(this:Set<T>, other:any):Comparison { return other instanceof Set && $setequal(this, other) ? Same : undefined ; },
     conditionalClear<T>(this:Set<T>, clearFunction:(element:T)=>boolean):uint { return $conditionalClearSet(this, clearFunction) ; },
-    fusionEnumeration(this:Set<any>):any[] { return Array.from(this) ; },
+    fusionEnumeration(this:Set<any>):any[] { return __setFusionEnumeration(this) ; },
     isEqual<T>(this:Set<T>, other:any):boolean { return other instanceof Set && $setequal(this, other) ; },
     keysArray<T>(this:Set<T>):T[] { return Array.from(this.values()) ; },
     map<T, U=T>(this:Set<T>, mapFunction:(element:T)=>Nullable<U>):Set<U> { return $setmap(this, mapFunction) ; },
@@ -90,11 +90,7 @@ $declareMethods(Map, {
     dictionary<K,V,U=V>(this:Map<K,V>, mapFunction?:Nullable<(key:K, value:V)=>[Nullable<string>, Nullable<U>]>):TSDictionary<U> { 
         return $dictionaryFromMap(this, mapFunction) ; 
     },
-    fusionEnumeration(this:Map<any,any>):any[] {
-        const ret:any[] = [] ;
-        this.forEach((value:any, key:any) => ret.push({key:key, value:value})) ;
-        return ret ;
-    },
+    fusionEnumeration(this:Map<any,any>):any[] { return __mapFusionEnumeration(this) ; },
     isEqual<K,V>(this:Map<K,V>, other:any):boolean { return other instanceof Map && $mapequal(this, other) ; },
     keysArray<K,V>(this:Map<K,V>):K[] { return Array.from(this.keys()) ; },
     map<K,V,U=V>(this:Map<K,V>, mapFunction:(key:K, value:V)=>Nullable<U>):Map<K,U> { return $mapmap(this, mapFunction) ; },

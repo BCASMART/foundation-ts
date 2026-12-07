@@ -6,6 +6,7 @@ import { TSData } from "../src/tsdata";
 import { $inbrowser, $inspect } from "../src/utils";
 import { TSCharset } from "../src/tscharset";
 import { TSDate } from "../src/tsdate";
+import { TSError } from "../src/tserrors";
 
 class P {
     constructor(public title:string, public firstName:string, public lastName:string, public isMan?:boolean, public isWoman?:boolean) {}
@@ -96,6 +97,10 @@ TSTest.group("Fusion tests", async (group) => {
         t.expect7(() => TSFusionTemplate.fromData('abc' as any)).throws((e:any) => e?.message === `TSDataTemplate.fromData(): element #0 ('a') is not a byte (an integer from 0 to 255).`) ;
         // an empty source still gives null
         t.expect8([TSFusionTemplate.fromData([] as any), TSFusionTemplate.fromData(null as any), TSHTMLTemplate.fromHTMLData([] as any)]).is([null, null, null]) ;
+    }) ;
+
+    group.unary("a mark which is not written in ASCII throws a TSError", async(t) => {
+        t.expect0(() => new TSStringTemplate('a{{b}}', { startingMark:'«' })).throws((e:any) => e instanceof TSError && e.message === `new TSStringTemplate(): starting mark '«' must be written in ASCII`) ;
     }) ;
 
     group.unary("String untouched", async(t) => {
