@@ -1,4 +1,4 @@
-import { $arraycompare, $arrayequal, $bytescompare, $bytesequal, $bytesorder, $compare, $datecompare, $dateorder, $equal, $mapequal, $numcompare, $numorder, $order, $setequal, $unorderedEqual, $visualcompare, $visualequal, $visualorder } from "../src/compare";
+import { $arraycompare, $arrayequal, $bytescompare, $bytesequal, $bytesorder, $compare, $datecompare, $dateorder, $equal, $mapequal, $numcompare, $numorder, $order, $setequal, $unorderedEqual, $versioncompare, $visualcompare, $visualequal, $visualorder } from "../src/compare";
 import { $arrayBufferFromBytes } from "../src/data";
 import "../src/array" ;
 import "../src/date" ;
@@ -161,6 +161,60 @@ export const compareGroups = TSTest.group("Comparison functions", async (group) 
         t.expectG($numcompare(3, "5" as any)).undef();
         t.expectH($numcompare(undefined as any, 3)).undef();
         t.expectI($numcompare(null as any, null as any)).undef();
+    }) ;
+
+    group.unary("$versioncompare() function", async(t) => {
+        t.expect1($versioncompare("1.10.0", "1.9.12")).is(Descending);
+        t.expect2($versioncompare("1.2.3", "v1.2.3")).is(Same);
+        t.expect3($versioncompare("1.2.0-beta.2", "1.2.0")).is(Ascending);
+        t.expect4($versioncompare("1.2.0-rc.1", "1.2.0-beta.9")).is(Descending);
+        t.expect5($versioncompare("1.2.3beta2", "1.2.3-beta.2")).is(Same);
+        // an invalid version is sorted before all the valid ones
+        t.expect6($versioncompare("abc", "0.0.1-dev")).is(Ascending);
+        t.expect7($versioncompare(null, "")).is(Same);
+        t.expect8($versioncompare("1.0", undefined)).is(Descending);
+        t.expect9(["1.2.0", "1.10.0", "1.2.0-rc.1", "1.9.12", "1.2.0-alpha"].sort($versioncompare as any)).is(["1.2.0-alpha", "1.2.0-rc.1", "1.2.0", "1.9.12", "1.10.0"]);
+    }) ;
+
+    group.unary("$versioncompare() builds, invalid versions and order properties", async(t) => {
+        const C = $versioncompare ;
+        // builds only break the ties
+        t.expect(C("1.2.3 build 45", "1.2.3 build 86"), 'b-1').is(Ascending);
+        t.expect(C("1.2.3-beta.2+45", "1.2.3-beta.2+86"), 'b-2').is(Ascending);
+        t.expect(C("1.2.3", "1.2.3 build 0"), 'b-3').is(Same);
+        t.expect(C("1.2.3-rc.1+7", "1.2.3-rc.1+8"), 'b-4').is(Ascending);
+        t.expect(C("1.2.3-rc.1+8", "1.2.3"), 'b-5').is(Ascending);
+        t.expect(C("1.2.3 build 999", "1.2.4"), 'b-6').is(Ascending);
+        t.expect(C("2.4 build 3", "2.4.0"), 'b-7').is(Descending);
+        t.expect(C("3+1", "3"), 'b-8').is(Descending);
+        t.expect(C("3+1", "3.0.0 (build 1)"), 'b-9').is(Same);
+        t.expect(C("1.2.3+abc", "1.2.3"), 'b-10').is(Same);
+        t.expect(C("1.2.3build45", "1.2.3-build.45"), 'b-11').is(Same);
+        t.expect(C("1.2.3b45", "1.2.3build45"), 'b-12').is(Ascending);
+        // invalid versions
+        t.expect(C("v", "0.0.1"), 'i-1').is(Ascending);
+        t.expect(C("1.0", "   "), 'i-2').is(Descending);
+        t.expect(C("abc", ".x"), 'i-3').is(Same);
+        t.expect(C(undefined, "1.2.3-beta.100"), 'i-4').is(Same);
+
+        // symmetry and transitivity
+        const sample = [null, "abc", "0.0.1-dev", "1.2.0-alpha", "1.2.0 beta", "1.2.0-beta.2", "1.2.0-rc.1", "1.2.0-rc.1+7",
+                        "1.2.0", "1.2.0 build 0", "1.2.0 build 45", "1.2.0+86", "1.2.1-dev", "1.9.12", "v1.10.0", "Build 2.0"] ;
+        let asym = 0, intrans = 0 ;
+        for (let a of sample) { for (let b of sample) {
+            if ((C(a, b) as number) !== (-(C(b, a) as number) || 0)) { asym++ ; }
+            for (let c of sample) {
+                if ((C(a, b) as number) <= 0 && (C(b, c) as number) <= 0 && (C(a, c) as number) > 0) { intrans++ ; }
+            }
+        }}
+        t.expect(asym, 'symmetry').is(0);
+        t.expect(intrans, 'transitivity').is(0);
+
+        // a complete sort of a mixed list
+        const mixed = ["1.2.0+86", "Build 2.0", "1.2.0 beta", "abc", "1.9.12", "1.2.0-rc.1+7", "1.2.0-alpha.3", "v1.10.0",
+                       "1.2.0", "0.0.1-dev", "1.2.0-beta.2", "1.2.1-dev", "1.2.0 build 45", "1.2.0-alpha", "1.2.0-rc.1"] ;
+        t.expect(mixed.sort(C as any), 'sort').is(["abc", "0.0.1-dev", "1.2.0-alpha", "1.2.0-alpha.3", "1.2.0 beta", "1.2.0-beta.2",
+            "1.2.0-rc.1", "1.2.0-rc.1+7", "1.2.0", "1.2.0 build 45", "1.2.0+86", "1.2.1-dev", "1.9.12", "v1.10.0", "Build 2.0"]);
     }) ;
 
     group.unary("$numorder() function", async(t) => {

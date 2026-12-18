@@ -1,11 +1,15 @@
-import { $map } from "./array";
+import { Ascending, Comparison, Descending, language, Nullable, Same } from "./types";
+
+// core imports
 import { $count, $defined, $isstring, $ok, $strlen, $value } from "./core";
+import { $ascii, $normspaces } from "./stringcore";
+
+// other foundation imports
+import { $map } from "./array";
 import { $random } from "./crypto";
-import { $ascii, $normspaces } from "./strings";
 import { TSCountry, TSCountryLike } from "./tscountry";
 import { $language, TSDefaults } from "./tsdefaults";
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
-import { Ascending, Comparison, Descending, language, Nullable, Same } from "./types";
 
 /**
  * TSPhoneNumber objects are immutable and you create one
@@ -19,19 +23,19 @@ export interface PhonePlanCommons {
     trunkCode:string ;
     minDigits:number ;
     maxDigits:number ;
-    areaCodes?:string[];
-    format?:string ;
-    dummies?:string[] ;
+    areaCodes?:string[] | null;
+    format?:string | null ;
+    dummies?:string[] | null ;
 } ;
 
 export interface PhonePlanInfo extends PhonePlanCommons {
-    mobileRegex?:string ;
-    fixedLineRegex?:string ;
-    regex?:string ;
-    note?:string ;
+    mobileRegex?:string  | null;
+    fixedLineRegex?:string | null ;
+    regex?:string | null ;
+    note?:string | null;
 }
 
-export interface PhonePlan extends Required<PhonePlanCommons> {
+export interface PhonePlan extends Required<{ [K in keyof PhonePlanCommons]: NonNullable<PhonePlanCommons[K]> }> {
     mobileRegex?:RegExp ;
     fixedLineRegex?:RegExp ;
     regex?:RegExp ;
@@ -96,8 +100,8 @@ export class TSPhoneNumber implements TSObject, TSLeafInspect, TSClone<TSPhoneNu
         return null ;
     }
     private readonly _isMobile:boolean|undefined = undefined ;
-    public constructor(public readonly number:string, public readonly country:TSCountry, isMobile?:boolean|undefined) {
-        this._isMobile = isMobile ;
+    public constructor(public readonly number:string, public readonly country:TSCountry, isMobile?:Nullable<boolean>) {
+        this._isMobile = isMobile ?? undefined ; // null is undetermined, like undefined
     }
 
     public get dialCode() { return this.country.phonePlan.dialCode ; }
@@ -220,7 +224,7 @@ export class TSPhoneNumber implements TSObject, TSLeafInspect, TSClone<TSPhoneNu
         return true ;
     }
 
-    private _standardNumber(compact?:boolean):string {
+    private _standardNumber(compact?:Nullable<boolean>):string {
         const p = this.country.phonePlan ;
         const t = p.trunkCode ;
         const n = this.number ; 

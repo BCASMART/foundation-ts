@@ -1,38 +1,33 @@
-import { $email, $isdate, $isodate, $string, $toint, $tounsigned, $url, $UUID } from "./commons";
-import { $ok, $strlen, $value } from "./core";
-import { FoundationFindAllWhitespacesRegex, FoundationFindStrictWhitespacesRegex, FoundationHTMLEncoding, FoundationHTMLStructureEncoding, FoundationNewLineStringCodeSet, FoundationStrictWhiteSpacesStringCodeSet, FoundationWhiteSpacesNumberCodeSet, FoundationWhiteSpacesStringCodeSet } from "./string_tables";
+import { Ascending, Comparison, Descending, int, Nullable, Same, uint } from "./types";
+
+// core imports
+import { $email, $string, $UUID } from "./stringcore";
+import { $toint, $tounsigned } from "./numbercore";
+import { $ok, $strlen } from "./core";
+import { FoundationHTMLStructureEncoding, FoundationNewLineStringCodeSet, FoundationStrictWhiteSpacesStringCodeSet, FoundationWhiteSpacesNumberCodeSet, FoundationWhiteSpacesStringCodeSet } from "./string_tables";
+import * as __core from "./core";
+import * as __stringcore from "./stringcore";
+import type { TSNormSpacesOptions } from "./stringcore";
+import * as __numbercore from "./numbercore";
 import { $transliterate } from "./transliteration";
+import { $declareMethods } from "./object";
+
+// other foundation imports
+import { $isdate, $isodate, $url } from "./commons";
 import { TSCountry } from "./tscountry";
 import { TSDate } from "./tsdate";
 import { TSPhoneNumber } from "./tsphonenumber";
 import { TSObject } from "./tsobject";
-import { Ascending, Comparison, Descending, int, Nullable, Same, uint } from "./types";
-import { $declareMethods } from "./object";
-import * as __core from "./core";
 
 // module-local aliases of core helpers used in this file: direct bindings instead of
 // `(0, exports.$x)(…)` loads through the re-exports below (hot paths)
 const _ftrim = __core.$ftrim ;
-const _tounsigned = __core.$tounsigned ;
+const _tounsigned = __numbercore.$tounsigned ;
 
-// $ascii() and $strictascii() functions performs state of the art transliterations
-// conforms to bca-foundation-rs code
-export function $ascii(source: Nullable<string>): string {
-    return $strlen(source) ? $transliterate(source!, false)! : '';
-}
-
-export function $strictascii(source: Nullable<string>): string | null {
-    return $ok(source) ? $transliterate(source!, true)! : null ;
-}
-
-// warning: use this function only on path component, never on paths !
-export function $asciifs(source: Nullable<string>, posix: boolean = false): string {
-    source = _ftrim(source);
-    if (!source.length) { return '' };
-    source = $ascii(source).replace(/[^ -\uFFFF]/g, ''); // removes control characters (U+0000 to U+001F)
-    if (!source.length) { return '' };
-    return posix ? source.replace(/[^\w.-]/g, '_') : source.replace(/[<>:"/\\*?|]/g, '_') ;
-}
+// $ascii(), $strictascii() and $asciifs() are implemented in stringcore.ts
+export const $ascii: typeof __stringcore.$ascii = __stringcore.$ascii ;
+export const $strictascii: typeof __stringcore.$strictascii = __stringcore.$strictascii ;
+export const $asciifs: typeof __stringcore.$asciifs = __stringcore.$asciifs ;
 
 /**
  *   We don't use standard trim because it does not trim all unicode whitespaces!
@@ -48,14 +43,8 @@ export function $ltrim(s: Nullable<string>): string {
     return i === 0 ? str : str.slice(i) ;
 }
 
-// right-trim
-export function $rtrim(s: Nullable<string>): string {
-    if (!$strlen(s)) { return ''; }
-    const str = s! ; const n = str.length ;
-    let j = n ;
-    while (j > 0 && FoundationWhiteSpacesNumberCodeSet.has(str.codePointAt(j - 1)!)) { j-- ; }
-    return j === n ? str : str.slice(0, j) ;
-}
+// right-trim (implemented in stringcore.ts)
+export const $rtrim: typeof __stringcore.$rtrim = __stringcore.$rtrim ;
 
 // full-trim (implemented in core.ts)
 export const $ftrim: typeof __core.$ftrim = __core.$ftrim ;
@@ -84,51 +73,11 @@ export function $right(source: Nullable<string>, rightPart?: Nullable<number>): 
     return i <= 0 ? s : s.slice(i) ;
 }
 
-/*
- * this function now tries to interpret LF (\n), other unicode line and paragraph separator and CR+LF as lines separators
- * it uses 'The Unicode Standard, Version 4.0, issued by the Unicode - Chapter 5.8 NewLine Guidelines' to assert lines separation policy
- * 
- * In this chapter, simple text lines separator could be CR, LF, CRLF, FF, NEL, LS or PS. The VT character (0x000B) is considered to
- * be used only in Microsoft Word and is not considered here as a line separator
- * 
- * If useOnlyASCIISeparators is set, only CR, LF and CRLF are used as line separators
- * 
- */
-// CR, LF and, for the second one, FF, NEL, LS and PS
-function _isASCIILineSeparator(c:number):boolean { return c === 0x0D || c === 0x0A ; }
-function _isLineSeparator(c:number):boolean { return c === 0x0D || c === 0x0A || c === 0x2028 || c === 0x2029 || c === 0x85 || c === 0x0C ; }
-
-export function $lines(s: Nullable<string>, useOnlyASCIISeparators: boolean = false): string[] {
-    const len = $strlen(s) ;
-    if (!len) { return $ok(s) ? [''] : [] ; }
-    const isSeparator = useOnlyASCIISeparators ? _isASCIILineSeparator : _isLineSeparator ;
-    const ret: string[] = [] ;
-    let lastPosition = 0, pos = 0 ;
-    while (pos < len) {
-        const c = s!.codePointAt(pos)!;
-        if (!isSeparator(c)) { pos++ ; continue ; }
-        ret.push(s!.slice(lastPosition, pos)) ;
-        // CR LF is a single separator
-        pos += c === 0x0D && s!.codePointAt(pos + 1) === 0x0A ? 2 : 1 ;
-        lastPosition = pos ;
-    }
-    ret.push(s!.slice(lastPosition)) ; // the last line is empty when the string ends with a separator
-    return ret;
-}
-export interface TSNormSpacesOptions {
-    replacer?: string,
-    strict?: boolean
-}
-/** @deprecated use TSNormSpacesOptions */
-export type $normspacesOptions = TSNormSpacesOptions ;
-
-export function $normspaces(s: Nullable<string>, opts?: Nullable<TSNormSpacesOptions>): string {
-    if (!$ok(opts)) { opts = {}; }  
-    return _ftrim(s).replace(
-        opts.strict ? FoundationFindStrictWhitespacesRegex : FoundationFindAllWhitespacesRegex,
-        $value(opts.replacer, " ")
-    );
-}
+// lines splitting (implemented in stringcore.ts, see the line separators policy there)
+export const $lines: typeof __stringcore.$lines = __stringcore.$lines ;
+// $normspaces() is implemented in stringcore.ts
+export type { TSNormSpacesOptions, $normspacesOptions } from "./stringcore" ;
+export const $normspaces: typeof __stringcore.$normspaces = __stringcore.$normspaces ;
 
 export function $firstcap(s: Nullable<string>): string { return _capitalize(s, 1); }
 export function $capitalize(s: Nullable<string>): string { return _capitalize(s); }
@@ -142,19 +91,8 @@ export function $pascalCase(s: Nullable<string>): string { return _camelCase(s, 
 export function $snakeCase(s: Nullable<string>): string { return _separatedCase(s, '_'); }
 export function $kebabCase(s: Nullable<string>): string { return _separatedCase(s, '-'); }
 
-export function $HTML(s: Nullable<string>, reference: ReadonlyArray<string> = FoundationHTMLEncoding): string {
-    const len = $strlen(s);
-    let ret = "";
-    let i = 0;
-    while (i < len) {
-        // a character outside the BMP (eg. an emoji) 
-        // must give one numeric entity, not one per UTF-16 code unit
-        const c = s!.codePointAt(i)!;
-        ret += c <= 0xff ? reference[c] : `&#${c};`;
-        i += c > 0xffff ? 2 : 1;
-    }
-    return ret;
-}
+// $HTML() is implemented in stringcore.ts
+export const $HTML: typeof __stringcore.$HTML = __stringcore.$HTML ;
 
 /**
  * An HTML text which the HTML fusion (TSHTMLTemplate) inserts as it is: its toHTML() method keeps
@@ -211,7 +149,7 @@ declare global {
         isUUID: (this: string) => boolean;
         isWhiteSpace: (this: string) => boolean;
         kebabCase: (this: string) => string;
-        lines: (this: string, useOnlyASCIISeparators?: boolean) => string[];
+        lines: (this: string, useOnlyASCIISeparators?: Nullable<boolean>) => string[];
         ltrim: (this: string) => string;
         normalizeSpaces: (this: string, opts?: TSNormSpacesOptions) => string;
         pascalCase: (this: string) => string;
@@ -233,7 +171,7 @@ declare global {
 $declareMethods(String, {
     ascii(this: string): string { return this.length ? $transliterate(this, false)! : ''; },
     strictAscii(this: string): string | null { return this.length ? $transliterate(this, true) : null; },
-    asciifs(this: string, posix?: boolean): string { return $asciifs(this, posix); },
+    asciifs(this: string, posix?: Nullable<boolean>): string { return $asciifs(this, posix); },
     camelCase(this: string): string { return _camelCase(this, false); },
     capitalize(this: string): string { return $capitalize(this); },
     doubleEscape(this: string, c: string) { return _doubleEscape(this, c); },
@@ -248,7 +186,7 @@ $declareMethods(String, {
     isWhiteSpace(this: string): boolean { return FoundationWhiteSpacesStringCodeSet.has(this); },
     kebabCase(this: string): string { return _separatedCase(this, '-'); },
     left(this: string, leftPart?: Nullable<number>): string { return $left(this, leftPart); },
-    lines(this: string, useOnlyASCIISeparators?: boolean): string[] { return $lines(this, useOnlyASCIISeparators); },
+    lines(this: string, useOnlyASCIISeparators?: Nullable<boolean>): string[] { return $lines(this, useOnlyASCIISeparators); },
     ltrim(this: string): string { return $ltrim(this); },
     normalizeSpaces(this: string, opts?: TSNormSpacesOptions): string { return $normspaces(this, opts); },
     pascalCase(this: string): string { return _camelCase(this, true); },

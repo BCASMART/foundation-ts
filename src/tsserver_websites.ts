@@ -1,11 +1,16 @@
-import { $isstring, $isunsigned, $ok, $strlen, $value } from "./core";
 import type { Stats } from 'fs'; // NOSONAR: no 'node:' prefix for webpack 5
+
+import { Nullable, StringDictionary, UINT32_MAX, uint32 } from "./types";
+
+// core imports
+import { $isstring, $isunsigned, $ok, $strlen, $value } from "./core";
+import { TSError } from "./tserrors";
+
+// other foundation imports
 import { join, resolve, sep } from 'path'; // NOSONAR: no 'node:' prefix for webpack 5
 import { $ext, $isdirectory, $readBuffer, $stats } from "./fs";
 import { TSCache } from "./tscache";
-import { TSError } from "./tserrors";
 import { TSResourceMimeChecker, TSWebSiteDefinition } from "./tsserver_types";
-import { Nullable, StringDictionary, UINT32_MAX, uint32 } from "./types";
 
 // a static file with its validators
 /** @internal */

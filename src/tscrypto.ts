@@ -1,17 +1,19 @@
-import { $length, $ok } from "./core";
 import { Nullable, uint16, uint32 } from "./types";
+
+// core imports
+import { $length, $ok } from "./core";
 
 /** @internal */
 export class TSCrypto {
 
-    static sha1(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromUIntegers(TSCrypto._sha1(data)) ; }
-    static sha1String(data:Nullable<Uint8Array>):string { return _stringFromUIntegers(TSCrypto._sha1(data)) ; }
+    static sha1(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromInt32s(TSCrypto._sha1(data)) ; }
+    static sha1String(data:Nullable<Uint8Array>):string { return _hexFromInt32s(TSCrypto._sha1(data)) ; }
 
-    static sha224(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromUIntegers(TSCrypto._sha256(data, true)) ; }
-    static sha224String(data:Nullable<Uint8Array>):string { return _stringFromUIntegers(TSCrypto._sha256(data, true)) ; }
+    static sha224(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromInt32s(TSCrypto._sha256(data, true)) ; }
+    static sha224String(data:Nullable<Uint8Array>):string { return _hexFromInt32s(TSCrypto._sha256(data, true)) ; }
 
-    static sha256(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromUIntegers(TSCrypto._sha256(data, false)) ; }
-    static sha256String(data:Nullable<Uint8Array>):string { return _stringFromUIntegers(TSCrypto._sha256(data, false)) ; }
+    static sha256(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromInt32s(TSCrypto._sha256(data, false)) ; }
+    static sha256String(data:Nullable<Uint8Array>):string { return _hexFromInt32s(TSCrypto._sha256(data, false)) ; }
 
     static sha384(data:Nullable<Uint8Array>):Uint8Array { return _Uint8ArrayFromInt32s(TSCrypto._sha512(data, true)) ; }
     static sha384String(data:Nullable<Uint8Array>):string { return _stringFromInt32s(TSCrypto._sha512(data, true)) ; }
@@ -186,106 +188,33 @@ export class TSCrypto {
     static readonly HSHA512 = Object.freeze([0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
                                0x510e527fade682d1n, 0x9b05688c2b3e6c1fn, 0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n]) ;
 
-    static _sha1(data:Nullable<Uint8Array>):number[] {
+    // fallback-only path (no native createHash available): the message is read in place, only its last
+    // bytes are copied with the padding (0x80 byte, zeros and 64-bit big-endian bit length) in a 1 or 2
+    // blocks buffer. Returns the hash as 5 big-endian 32-bit signed words.
+    private static _sha1(data:Nullable<Uint8Array>):Int32Array {
         const h = _HSHA1.slice() ;
-        const message = _padSHA1And256(data) ;
-        const mlen = message.length ;
-
-        for (let i = 0; i < mlen ; i += 64) {
-            const w = _W1 ; // module-scoped, reused across blocks/calls : see declaration
-            for (let j = 0; j < 16; j++) {
-                w[j] = (message[i + j * 4] << 24) | (message[i + j * 4 + 1] << 16) |
-                        (message[i + j * 4 + 2] << 8) | message[i + j * 4 + 3];
-            }
-            
-            for (let j = 16; j < 80; j++) {
-                w[j] = _rotleft32(w[j-3] ^ w[j-8] ^ w[j-14] ^ w[j-16], 1);
-            }
-            
-            let [a, b, c, d, e] = h;
-            
-            for (let j = 0; j < 80; j++) {
-                let f, k;
-                if (j < 20) {
-                    f = (b & c) | (~b & d);
-                    k = 0x5A827999;
-                } else if (j < 40) {
-                    f = b ^ c ^ d;
-                    k = 0x6ED9EBA1;
-                } else if (j < 60) {
-                    f = (b & c) | (b & d) | (c & d);
-                    k = 0x8F1BBCDC;
-                } else {
-                    f = b ^ c ^ d;
-                    k = 0xCA62C1D6;
-                }
-                
-                const temp = (_rotleft32(a, 5) + f + e + k + w[j]) >>> 0;
-                e = d;
-                d = c;
-                c = _rotleft32(b, 30);
-                b = a;
-                a = temp;
-            }
-            
-            h[0] = (h[0] + a) >>> 0;
-            h[1] = (h[1] + b) >>> 0;
-            h[2] = (h[2] + c) >>> 0;
-            h[3] = (h[3] + d) >>> 0;
-            h[4] = (h[4] + e) >>> 0;
-        }
-        return h ;        
+        const len = $length(data) ;
+        const full = len - (len & 63) ;
+        for (let o = 0 ; o < full ; o += 64) { _sha1Block(h, data!, o) ; }
+        const end = _padLastBlocks(data, len, full) ;
+        _sha1Block(h, _PAD, 0) ;
+        if (end === 128) { _sha1Block(h, _PAD, 64) ; }
+        return h ;
     }
-    
-    private static _sha256(data:Nullable<Uint8Array>, is224:boolean):number[] {
-        const k = _K256 ;
+
+    // fallback-only path (no native createHash available): the message is read in place, only its last
+    // bytes are copied with the padding (0x80 byte, zeros and 64-bit big-endian bit length) in a 1 or 2
+    // blocks buffer. Returns the hash as big-endian 32-bit signed words (7 for SHA-224, 8 for SHA-256).
+    private static _sha256(data:Nullable<Uint8Array>, is224:boolean):Int32Array {
         const h = (is224 ? _HSHA224 : _HSHA256).slice() ;
-        const message = _padSHA1And256(data);
-        
-        for (let i = 0; i < message.length; i += 64) {
-            const w = _W256 ; // module-scoped, reused across blocks/calls : see declaration
-            for (let j = 0; j < 16; j++) {
-                w[j] = (message[i + j * 4] << 24) | (message[i + j * 4 + 1] << 16) |
-                        (message[i + j * 4 + 2] << 8) | message[i + j * 4 + 3];
-            }
-            
-            for (let j = 16; j < 64; j++) {
-                const s0 = _rotright32(w[j-15], 7) ^ _rotright32(w[j-15], 18) ^ (w[j-15] >>> 3);
-                const s1 = _rotright32(w[j-2], 17) ^ _rotright32(w[j-2], 19) ^ (w[j-2] >>> 10);
-                w[j] = (w[j-16] + s0 + w[j-7] + s1) >>> 0;
-            }
-            
-            let [a, b, c, d, e, f, g, h0] = h;
-            
-            for (let j = 0; j < 64; j++) {
-                const S1 = _rotright32(e, 6) ^ _rotright32(e, 11) ^ _rotright32(e, 25);
-                const ch = (e & f) ^ (~e & g);
-                const temp1 = (h0 + S1 + ch + k[j] + w[j]) >>> 0;
-                const S0 = _rotright32(a, 2) ^ _rotright32(a, 13) ^ _rotright32(a, 22);
-                const maj = (a & b) ^ (a & c) ^ (b & c);
-                const temp2 = (S0 + maj) >>> 0;
-                
-                h0 = g;
-                g = f;
-                f = e;
-                e = (d + temp1) >>> 0;
-                d = c;
-                c = b;
-                b = a;
-                a = (temp1 + temp2) >>> 0;
-            }
-            
-            h[0] = (h[0] + a) >>> 0;
-            h[1] = (h[1] + b) >>> 0;
-            h[2] = (h[2] + c) >>> 0;
-            h[3] = (h[3] + d) >>> 0;
-            h[4] = (h[4] + e) >>> 0;
-            h[5] = (h[5] + f) >>> 0;
-            h[6] = (h[6] + g) >>> 0;
-            h[7] = (h[7] + h0) >>> 0;
-        }
-        return is224 ? h.slice(0, 7) : h;
-        // return hf.map(n => n.toString(16).padStart(8, '0')).join('');
+        const len = $length(data) ;
+        const full = len - (len & 63) ;
+        for (let o = 0 ; o < full ; o += 64) { _sha256Block(h, data!, o) ; }
+
+        const end = _padLastBlocks(data, len, full) ;
+        _sha256Block(h, _PAD, 0) ;
+        if (end === 128) { _sha256Block(h, _PAD, 64) ; }
+        return is224 ? h.subarray(0, 7) : h ;
     }
     
     // fallback-only path (no native createHash available) : 64-bit words are
@@ -314,21 +243,7 @@ export class TSCrypto {
 
 }
 
-function _stringFromUIntegers(hash:number[]):string {
-    return hash.map(n => n.toString(16).padStart(8, '0')).join('');
-}
 
-function _Uint8ArrayFromUIntegers(hash:number[]):Uint8Array {
-    const array = new Uint8Array(hash.length*4) ;
-    let i = 0 ;
-    hash.forEach(uint32 => {
-        array[i++] = (uint32 >> 24) & 0xFF;
-        array[i++] = (uint32 >> 16) & 0xFF;
-        array[i++] = (uint32 >> 8) & 0xFF;
-        array[i++] = uint32 & 0xFF;
-    });
-    return array ;
-}
 
 // big-endian 32-bit words (signed or not) to an hexa string / bytes
 function _stringFromInt32s(hash:Int32Array):string {
@@ -349,23 +264,6 @@ function _Uint8ArrayFromInt32s(hash:Int32Array):Uint8Array {
     return array ;
 }
 
-function _padSHA1And256(data: Nullable<Uint8Array>): Uint8Array {
-    const len = $length(data) ;
-    const bitLen = len * 8 ;
-    const blockSize = 64;
-    const k = (blockSize - ((len + 9) % blockSize)) % blockSize;
-    const totalLen = len + 1 + k + 8;
-    const padded = new Uint8Array(totalLen);
-
-    if (len) { padded.set(data!) ; }
-    padded[len] = 0x80;
-
-    const view = new DataView(padded.buffer);
-    view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
-    view.setUint32(totalLen - 4, bitLen >>> 0, false);
-
-    return padded;
-}
 
 function _padSHA512(data:Nullable<Uint8Array>) {
     const len = $length(data) ;
@@ -388,8 +286,76 @@ function _padSHA512(data:Nullable<Uint8Array>) {
     return padded ;
 }
 
-function _rotleft32(n:number, b:number):number      { return ((n << b) | (n >>> (32 - b))) >>> 0 ; }
-function _rotright32(n: number, b: number): number  { return ((n >>> b) | (n << (32 - b))) >>> 0 ; }
+// the last bytes of data (from full to len) with the SHA-1 / SHA-256 padding (0x80 byte, zeros and 64-bit
+// big-endian bit length) in the shared _PAD buffer. Returns the end of the padded blocks (64 or 128)
+function _padLastBlocks(data:Nullable<Uint8Array>, len:number, full:number):number {
+    const p = _PAD ;
+    const rest = len - full ;
+    p.fill(0) ;
+    for (let i = 0 ; i < rest ; i++) { p[i] = data![full + i] ; }
+    p[rest] = 0x80 ;
+    const end = rest < 56 ? 64 : 128 ;
+    const bitLen = len * 8 ;
+    _setUint32BE(p, end - 8, Math.floor(bitLen / 0x100000000)) ;
+    _setUint32BE(p, end - 4, bitLen) ;
+    return end ;
+}
+
+// one SHA-1 block of m at offset o added to the state h. All the arithmetic is done on int32 values
+// (| 0, never >>> 0, which would give doubles above 2^31), the working variables are locals, the
+// rotations are written inline and the 80 rounds are 4 loops of 20 rounds (no test of the round number)
+function _sha1Block(h:Int32Array, m:Uint8Array, o:number):void {
+    const w = _W1 ;
+    for (let j = 0 ; j < 16 ; j++, o += 4) { w[j] = (m[o] << 24) | (m[o+1] << 16) | (m[o+2] << 8) | m[o+3] ; }
+    for (let j = 16 ; j < 80 ; j++) { const x = w[j-3] ^ w[j-8] ^ w[j-14] ^ w[j-16] ; w[j] = (x << 1) | (x >>> 31) ; }
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], t = 0 ;
+    for (let j = 0 ; j < 20 ; j++) {   // Ch(b, c, d)
+        t = (((a << 5) | (a >>> 27)) + (d ^ (b & (c ^ d))) + e + 0x5A827999 + w[j]) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-1, not a truncation
+        e = d ; d = c ; c = (b << 30) | (b >>> 2) ; b = a ; a = t ;
+    }
+    for (let j = 20 ; j < 40 ; j++) {   // Parity(b, c, d)
+        t = (((a << 5) | (a >>> 27)) + (b ^ c ^ d) + e + 0x6ED9EBA1 + w[j]) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-1, not a truncation
+        e = d ; d = c ; c = (b << 30) | (b >>> 2) ; b = a ; a = t ;
+    }
+    for (let j = 40 ; j < 60 ; j++) {   // Maj(b, c, d)
+        t = (((a << 5) | (a >>> 27)) + ((b & c) | (d & (b | c))) + e + _K1_3 + w[j]) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-1, not a truncation
+        e = d ; d = c ; c = (b << 30) | (b >>> 2) ; b = a ; a = t ;
+    }
+    for (let j = 60 ; j < 80 ; j++) {   // Parity(b, c, d)
+        t = (((a << 5) | (a >>> 27)) + (b ^ c ^ d) + e + _K1_4 + w[j]) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-1, not a truncation
+        e = d ; d = c ; c = (b << 30) | (b >>> 2) ; b = a ; a = t ;
+    }
+    h[0] = (h[0] + a) | 0 ; h[1] = (h[1] + b) | 0 ; h[2] = (h[2] + c) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-1, not a truncation
+    h[3] = (h[3] + d) | 0 ; h[4] = (h[4] + e) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-1, not a truncation
+}
+
+// one SHA-256 block of m at offset o added to the state h. All the arithmetic is done on int32 values
+// (| 0, never >>> 0, which would give doubles above 2^31), the working variables are locals and the
+// rotations are written inline
+function _sha256Block(h:Int32Array, m:Uint8Array, o:number):void {
+    const w = _W256, k = _K256 ;
+    for (let j = 0 ; j < 16 ; j++, o += 4) { w[j] = (m[o] << 24) | (m[o+1] << 16) | (m[o+2] << 8) | m[o+3] ; }
+    for (let j = 16 ; j < 64 ; j++) {
+        const x = w[j-15], y = w[j-2] ;
+        const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3) ;
+        const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10) ;
+        w[j] = (w[j-16] + s0 + w[j-7] + s1) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-256, not a truncation
+    }
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7] ;
+    for (let j = 0 ; j < 64 ; j++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7)) ;
+        const t1 = (hh + S1 + ((e & f) ^ (~e & g)) + k[j] + w[j]) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-256, not a truncation
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10)) ;
+        const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-256, not a truncation
+        hh = g ; g = f ; f = e ; e = (d + t1) | 0 ; d = c ; c = b ; b = a ; a = (t1 + t2) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-256, not a truncation
+    }
+    h[0] = (h[0] + a) | 0 ; h[1] = (h[1] + b) | 0 ; h[2] = (h[2] + c) | 0 ; h[3] = (h[3] + d) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-256, not a truncation
+    h[4] = (h[4] + e) | 0 ; h[5] = (h[5] + f) | 0 ; h[6] = (h[6] + g) | 0 ; h[7] = (h[7] + hh) | 0 ; // NOSONAR: '| 0' is the int32 wraparound (mod 2^32) of SHA-256, not a truncation
+}
+
+function _setUint32BE(p:Uint8Array, o:number, v:number):void {
+    p[o] = v >>> 24 ; p[o+1] = v >>> 16 ; p[o+2] = v >>> 8 ; p[o+3] = v ;
+}
 
 // --- SHA-1 / SHA-256 fallback : message schedule buffers, module-scoped and
 // reused across blocks and calls instead of reallocated per 64-byte block.
@@ -397,6 +363,10 @@ function _rotright32(n: number, b: number): number  { return ((n >>> b) | (n << 
 // and every index is overwritten before being read on each pass).
 const _W1   = new Int32Array(80) ;
 const _W256 = new Int32Array(64) ;
+const _PAD  = new Uint8Array(128) ;  // the last 1 or 2 padded blocks of _sha1() and _sha256() (see _padLastBlocks())
+// the round constants of SHA-1 above 2^31, as int32 values (the sums of _sha1Block() are taken modulo 2^32)
+const _K1_3 = Math.trunc(0x8F1BBCDC) ;
+const _K1_4 = Math.trunc(0xCA62C1D6) ;
 
 // --- SHA-384 / SHA-512 fallback : 64-bit words as (hi, lo) pairs of signed
 // 32-bit integers, all arithmetic done with int32 Number ops (no BigInt). K512/HSHA384/
@@ -417,13 +387,13 @@ const K512HL = _splitToHiLo(TSCrypto.K512) ;
 
 // private unfrozen copies of the public frozen tables used by the hot loops: V8 stores the
 // elements of a frozen array of doubles (values >= 2^31) as boxed numbers, which halves the speed
-const _K256 = Int32Array.from(TSCrypto.K256) ;   // int32 words: the sums of _sha256() are taken modulo 2^32 (>>> 0)
+const _K256 = Int32Array.from(TSCrypto.K256) ;   // int32 words: the sums of _sha256Block() are taken modulo 2^32 (| 0)
 const _CRC16Table = Uint32Array.from(TSCrypto.TSCRC16ARCTable) ;
 const _CRC32Table = Uint32Array.from(TSCrypto.TSCRC32Table) ;
 // initial hash values, copied with slice() (Array.from() or a spread of a frozen array would keep boxed elements)
-const _HSHA1 = TSCrypto.HSHA1.slice() ;
-const _HSHA224 = TSCrypto.HSHA224.slice() ;
-const _HSHA256 = TSCrypto.HSHA256.slice() ;
+const _HSHA1 = Int32Array.from(TSCrypto.HSHA1) ;   // int32 words (see _sha1Block())
+const _HSHA224 = Int32Array.from(TSCrypto.HSHA224) ;  // int32 words (see _sha256Block())
+const _HSHA256 = Int32Array.from(TSCrypto.HSHA256) ;
 const HSHA384HL = _splitToHiLo(TSCrypto.HSHA384) ;
 const HSHA512HL = _splitToHiLo(TSCrypto.HSHA512) ;
 
@@ -499,33 +469,44 @@ function _sha512Add(st:Int32Array, i:number, h:number, l:number):void {
 }
 
 // --- SHA-3 (FIPS 202) : Keccak-f[1600] permutation and sponge. The state is
-// made of 25 lanes of 64 bits, each one stored as 2 unsigned 32-bit words
+// made of 25 lanes of 64 bits, each one stored as 2 signed 32-bit words
 // (low word at index 2*i, high word at 2*i+1: the lanes are little-endian),
-// so that all the arithmetic is done with Number ops (no BigInt). The state
-// and the work buffers are module-scoped and reused across blocks and calls
-// (same rationale as _W1/_W256/_W512 above).
-const _KS = new Uint32Array(50) ;   // sponge state
-const _KC = new Uint32Array(10) ;   // theta columns / chi row
+// so that all the arithmetic is done with int32 Number ops (no BigInt, and no
+// unsigned words, which V8 handles as doubles above 2^31). The lane of column x
+// and row y is the lane x + 5*y. The state and the work buffers are module-scoped
+// and reused across blocks and calls (same rationale as _W1/_W256/_W512 above).
+const _KS = new Int32Array(50) ;    // sponge state
+const _KT = new Int32Array(50) ;    // the state after the rho and pi steps
 const _KB = new Uint8Array(200) ;   // last (padded) block
 
 // round constants (iota), as low and high 32-bit words
-const _KRCL = Uint32Array.from([
+const _KRCL = Int32Array.from([
     0x00000001, 0x00008082, 0x0000808a, 0x80008000, 0x0000808b, 0x80000001, 0x80008081, 0x00008009,
     0x0000008a, 0x00000088, 0x80008009, 0x8000000a, 0x8000808b, 0x0000008b, 0x00008089, 0x00008003,
     0x00008002, 0x00000080, 0x0000800a, 0x8000000a, 0x80008081, 0x00008080, 0x80000001, 0x80008008
 ]) ;
-const _KRCH = Uint32Array.from([
+const _KRCH = Int32Array.from([
     0x00000000, 0x00000000, 0x80000000, 0x80000000, 0x00000000, 0x00000000, 0x80000000, 0x80000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x80000000, 0x80000000, 0x80000000,
     0x80000000, 0x80000000, 0x00000000, 0x80000000, 0x80000000, 0x80000000, 0x00000000, 0x80000000
 ]) ;
 
-// rho and pi steps done together: the lanes are visited in the pi order, starting
-// from lane 1, each one being rotated by its rho offset (never 0 nor 32)
-const _KPI  = Uint8Array.from([10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1]) ;
-const _KROT = Uint8Array.from([1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44]) ;
+// rho offsets of the lanes x + 5*y (FIPS 202, table 2)
+const _KROT = Uint8Array.from([0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14]) ;
+// pi: the lane (x, y) goes to (y, 2x + 3y): _KDST[x + 5*y] is the index of its first word in _KT
+const _KDST = new Uint8Array(25) ;
+for (let x = 0 ; x < 5 ; x++) { for (let y = 0 ; y < 5 ; y++) { _KDST[x + 5*y] = 2 * (y + 5 * ((2*x + 3*y) % 5)) ; } }
 
 const _HEXBYTES = Array.from({ length:256 }, (_, i) => i.toString(16).padStart(2, '0')) ;
+
+// big-endian 32-bit words (signed or not) to an hexa string, by table
+function _hexFromInt32s(words:Int32Array):string {
+    let ret = '' ;
+    for (const v of words) {
+        ret += _HEXBYTES[v >>> 24] + _HEXBYTES[(v >>> 16) & 0xff] + _HEXBYTES[(v >>> 8) & 0xff] + _HEXBYTES[v & 0xff] ;
+    }
+    return ret ;
+}
 
 function _hexFromBytes(bytes:Uint8Array):string {
     let ret = '' ;
@@ -554,64 +535,61 @@ function _keccak(data:Nullable<Uint8Array>, rate:number, outlen:number):Uint8Arr
     return _keccakSqueeze(s, outlen) ;
 }
 
-function _keccakAbsorb(s:Uint32Array, d:Uint8Array, offset:number, rate:number):void {
+function _keccakAbsorb(s:Int32Array, d:Uint8Array, offset:number, rate:number):void {
     const n = rate >> 2 ;
     for (let i = 0, o = offset ; i < n ; i++, o += 4) {
         s[i] ^= d[o] | (d[o+1] << 8) | (d[o+2] << 16) | (d[o+3] << 24) ;
     }
 }
 
-function _keccakSqueeze(s:Uint32Array, outlen:number):Uint8Array {
+function _keccakSqueeze(s:Int32Array, outlen:number):Uint8Array {
     const ret = new Uint8Array(outlen) ;
     for (let i = 0 ; i < outlen ; i++) { ret[i] = s[i >> 2] >>> ((i & 3) << 3) ; }
     return ret ;
 }
 
-function _keccakF1600(s:Uint32Array):void {
+function _keccakF1600(s:Int32Array):void {
+    const t = _KT ;
     for (let r = 0 ; r < 24 ; r++) {
-        _keccakTheta(s) ;
-        _keccakRhoPi(s) ;
-        _keccakChi(s) ;
+        // theta: the parity C[x] of each column (low and high words), then A[x, y] ^= C[x-1] ^ rotl(C[x+1], 1)
+        const c0 = s[0] ^ s[10] ^ s[20] ^ s[30] ^ s[40], c1 = s[1] ^ s[11] ^ s[21] ^ s[31] ^ s[41] ;
+        const c2 = s[2] ^ s[12] ^ s[22] ^ s[32] ^ s[42], c3 = s[3] ^ s[13] ^ s[23] ^ s[33] ^ s[43] ;
+        const c4 = s[4] ^ s[14] ^ s[24] ^ s[34] ^ s[44], c5 = s[5] ^ s[15] ^ s[25] ^ s[35] ^ s[45] ;
+        const c6 = s[6] ^ s[16] ^ s[26] ^ s[36] ^ s[46], c7 = s[7] ^ s[17] ^ s[27] ^ s[37] ^ s[47] ;
+        const c8 = s[8] ^ s[18] ^ s[28] ^ s[38] ^ s[48], c9 = s[9] ^ s[19] ^ s[29] ^ s[39] ^ s[49] ;
+        // D[x] for each column x (words 2x and 2x+1), from C[x-1] and C[x+1] rotated left by 1 bit
+        let dl = c8 ^ ((c2 << 1) | (c3 >>> 31)), dh = c9 ^ ((c3 << 1) | (c2 >>> 31)) ;
+        s[0] ^= dl ; s[1] ^= dh ; s[10] ^= dl ; s[11] ^= dh ; s[20] ^= dl ; s[21] ^= dh ; s[30] ^= dl ; s[31] ^= dh ; s[40] ^= dl ; s[41] ^= dh ;
+        dl = c0 ^ ((c4 << 1) | (c5 >>> 31)) ; dh = c1 ^ ((c5 << 1) | (c4 >>> 31)) ;
+        s[2] ^= dl ; s[3] ^= dh ; s[12] ^= dl ; s[13] ^= dh ; s[22] ^= dl ; s[23] ^= dh ; s[32] ^= dl ; s[33] ^= dh ; s[42] ^= dl ; s[43] ^= dh ;
+        dl = c2 ^ ((c6 << 1) | (c7 >>> 31)) ; dh = c3 ^ ((c7 << 1) | (c6 >>> 31)) ;
+        s[4] ^= dl ; s[5] ^= dh ; s[14] ^= dl ; s[15] ^= dh ; s[24] ^= dl ; s[25] ^= dh ; s[34] ^= dl ; s[35] ^= dh ; s[44] ^= dl ; s[45] ^= dh ;
+        dl = c4 ^ ((c8 << 1) | (c9 >>> 31)) ; dh = c5 ^ ((c9 << 1) | (c8 >>> 31)) ;
+        s[6] ^= dl ; s[7] ^= dh ; s[16] ^= dl ; s[17] ^= dh ; s[26] ^= dl ; s[27] ^= dh ; s[36] ^= dl ; s[37] ^= dh ; s[46] ^= dl ; s[47] ^= dh ;
+        dl = c6 ^ ((c0 << 1) | (c1 >>> 31)) ; dh = c7 ^ ((c1 << 1) | (c0 >>> 31)) ;
+        s[8] ^= dl ; s[9] ^= dh ; s[18] ^= dl ; s[19] ^= dh ; s[28] ^= dl ; s[29] ^= dh ; s[38] ^= dl ; s[39] ^= dh ; s[48] ^= dl ; s[49] ^= dh ;
+
+        // rho and pi: each lane rotated by its offset (0 for the lane 0, never 32) and moved to its new place
+        for (let i = 0 ; i < 25 ; i++) {
+            const l = s[2*i], h = s[2*i+1], n = _KROT[i], d = _KDST[i] ;
+            if (n === 0) { t[d] = l ; t[d+1] = h ; }
+            else if (n < 32) { t[d] = (l << n) | (h >>> (32 - n)) ; t[d+1] = (h << n) | (l >>> (32 - n)) ; }
+            else { const m = n - 32 ; t[d] = (h << m) | (l >>> (32 - m)) ; t[d+1] = (l << m) | (h >>> (32 - m)) ; }
+        }
+
+        // chi, row by row: A[x, y] = B[x, y] ^ (~B[x+1, y] & B[x+2, y])
+        for (let y = 0 ; y < 50 ; y += 10) {
+            const b0 = t[y],   b1 = t[y+1], b2 = t[y+2], b3 = t[y+3], b4 = t[y+4] ;
+            const b5 = t[y+5], b6 = t[y+6], b7 = t[y+7], b8 = t[y+8], b9 = t[y+9] ;
+            s[y]   = b0 ^ (~b2 & b4) ; s[y+1] = b1 ^ (~b3 & b5) ;
+            s[y+2] = b2 ^ (~b4 & b6) ; s[y+3] = b3 ^ (~b5 & b7) ;
+            s[y+4] = b4 ^ (~b6 & b8) ; s[y+5] = b5 ^ (~b7 & b9) ;
+            s[y+6] = b6 ^ (~b8 & b0) ; s[y+7] = b7 ^ (~b9 & b1) ;
+            s[y+8] = b8 ^ (~b0 & b2) ; s[y+9] = b9 ^ (~b1 & b3) ;
+        }
+
+        // iota
         s[0] ^= _KRCL[r] ;
         s[1] ^= _KRCH[r] ;
-    }
-}
-
-function _keccakTheta(s:Uint32Array):void {
-    const c = _KC ;
-    for (let i = 0 ; i < 10 ; i++) { c[i] = s[i] ^ s[i+10] ^ s[i+20] ^ s[i+30] ^ s[i+40] ; }
-    for (let x = 0 ; x < 10 ; x += 2) {
-        const p = (x + 8) % 10, n = (x + 2) % 10 ;
-        // D[x] = C[x-1] ^ rotl(C[x+1], 1)
-        const dl = c[p] ^ ((c[n] << 1) | (c[n+1] >>> 31)) ;
-        const dh = c[p+1] ^ ((c[n+1] << 1) | (c[n] >>> 31)) ;
-        for (let y = x ; y < 50 ; y += 10) { s[y] ^= dl ; s[y+1] ^= dh ; }
-    }
-}
-
-function _keccakRhoPi(s:Uint32Array):void {
-    let l = s[2], h = s[3] ;
-    for (let i = 0 ; i < 24 ; i++) {
-        const j = _KPI[i] << 1 ;
-        const n = _KROT[i] ;
-        const tl = s[j], th = s[j+1] ;
-        if (n < 32) {
-            s[j]   = (l << n) | (h >>> (32 - n)) ;
-            s[j+1] = (h << n) | (l >>> (32 - n)) ;
-        }
-        else {
-            const m = n - 32 ;
-            s[j]   = (h << m) | (l >>> (32 - m)) ;
-            s[j+1] = (l << m) | (h >>> (32 - m)) ;
-        }
-        l = tl ; h = th ;
-    }
-}
-
-function _keccakChi(s:Uint32Array):void {
-    const b = _KC ;
-    for (let y = 0 ; y < 50 ; y += 10) {
-        for (let x = 0 ; x < 10 ; x++) { b[x] = s[y+x] ; }
-        for (let x = 0 ; x < 10 ; x++) { s[y+x] = b[x] ^ (~b[(x+2)%10] & b[(x+4)%10]) ; }
     }
 }

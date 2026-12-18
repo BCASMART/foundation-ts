@@ -1,17 +1,19 @@
-import { $string } from "./commons";
-import { $defined, $isarray, $ismethod, $isstring, $ok, __isURL } from "./core";
-import { TSDate } from "./tsdate";
 import { Comparison, Same, Ascending, Descending, Nullable, Bytes, TSDataLike, UINT8_MAX } from "./types";
-import { $normspaces, $ascii } from "./strings";
+
+// core imports
+import { $defined, $isarray, $ismethod, $isstring, $ok, __isURL } from "./core";
+import { $string, $normspaces, $ascii } from "./stringcore";
+import * as __core from "./core";
+import { __bytesView, __checkBytes } from "./bytescore";
+import { __jsDateTimestamp } from "./datecore";
 import { TSError } from "./tserrors";
-import { __bytesView, __checkBytes } from "./bytescheck";
+
+// other foundation imports
+import { TSDate } from "./tsdate";
 
 // ================== comparison functions =========================
-export function $numcompare(a:number, b:number):Comparison {
-    if (_isnan(a) || _isnan(b)) { return undefined ; }
-    if (a === b) { return Same ; }
-    return a < b ? Ascending : Descending ;
-}
+export const $numcompare: typeof __core.$numcompare = __core.$numcompare ;
+export const $versioncompare: typeof __core.$versioncompare = __core.$versioncompare ;
 
 export function $numorder(a:number, b:number):NonNullable<Comparison> {
 	if (a === b) { return Same ; }
@@ -230,10 +232,19 @@ export function $equal(a:any, b:any):boolean {
     if (a instanceof Set) { return b instanceof Set && $setequal(a, b) ; }
     if ($ismethod(b, 'isEqual')) { return b.isEqual(a) ; }
 
-    return _binaryEqual(a, b) ?? $objectsequal(a, b) ;
+    return _binaryEqual(a, b) ?? ($objectsequal(a, b) || _dateEqual(a, b)) ;
 }
 
-// the equality of two binary values (see _isBinary()), or undefined if a or b is not one
+function _dateEqual(a:any, b:any):boolean {
+    if (a instanceof Date) { return _isDateEqual(a, b) ; }
+    return b instanceof Date && _isDateEqual(b, a) ;
+}
+
+function _isDateEqual(x:Date, y:any):boolean {
+    if (y instanceof Date) { return x.getTime() === y.getTime() ; }
+    return y instanceof TSDate && $datecompare(x, y) === Same ;
+}
+
 function _binaryEqual(a:any, b:any):boolean|undefined {
     if (!_isBinary(a) || !_isBinary(b)) { return undefined ; }
     const va = __bytesView(a), vb = __bytesView(b) ;
@@ -341,7 +352,7 @@ function _order(a:any, b:any, comparisonFn:(a:any,b:any)=>Comparison):NonNullabl
 
 function _heterogenDateCompare(a:Date, b:Date|TSDate|string|number):Comparison {
     if (b instanceof Date) { return $numcompare(a.getTime(), b.getTime()) }
-    return _heterogenTimestampCompare(a.timestamp, a.getMilliseconds() / 1000, b) ; // sub-second parts are compared in seconds
+    return _heterogenTimestampCompare(__jsDateTimestamp(a), a.getMilliseconds() / 1000, b) ; // sub-second parts are compared in seconds
 }
 
 function _heterogenTimestampCompare(ats:number, mts:number, b:TSDate|string|number):Comparison {

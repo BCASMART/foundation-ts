@@ -1,16 +1,23 @@
-import { $array, $email, $int, $intornull, $isdate, $isemail, $isodate, $isurl, $isuuid, $json, $jsonobj, $keys, $lengthin, $objectcount, $string, $strings, $toint, $tounsigned, $unsigned, $unsignedornull, $url, $UUID } from "./commons";
-import { $count, $inbrowser, $isarray, $isbool, $isfunction, $isint, $isiterable, $ismethod, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $iswhitespace, $length, $ok, $strlen, $value, $valueornull, $valueorundefine } from "./core";
-import { $bytescompare, $bytesequal, $compare, $datecompare, $equal, $numcompare, $setequal, $unorderedEqual } from "./compare";
-import { $bufferFromArrayBuffer, $bufferFromBytes, $uint8ArrayFromBytes, $uint8ArrayFromDataLike, $arrayBufferFromBytes, $decodeBase64, $encodeBase64 } from "./data"
+import { Bytes, Nullable, TSDictionary } from "./types";
+
+// core imports
+import { $email, $string, $strings, $UUID } from "./stringcore";
+import { $int, $intornull, $toint, $tounsigned, $unsigned, $unsignedornull } from "./numbercore";
+import { $count, $inbrowser, $isarray, $isbool, $isfunction, $isint, $isiterable, $ismethod, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $iswhitespace, $length, $ok, $strlen, $value, $valueornull, $valueorundefine, $keys, $objectcount, $numcompare } from "./core";
+import { $bufferFromArrayBuffer, $decodeBase64 } from "./bytescore";
+import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $array, $isdate, $isemail, $isodate, $isurl, $isuuid, $json, $jsonobj, $lengthin, $url } from "./commons";
+import { $bytescompare, $bytesequal, $compare, $datecompare, $equal, $setequal, $unorderedEqual } from "./compare";
+import { $bufferFromBytes, $uint8ArrayFromBytes, $uint8ArrayFromDataLike, $arrayBufferFromBytes, $encodeBase64 } from "./data";
 import { $timeBetweenDates } from "./date"
 import { $bytes, $div, $fpad, $fpad2, $fpad3, $fpad4, $meters, $round } from "./number"; // NOSONAR: $div is depreacted but we may keep it for fusion
 import { $ascii, $capitalize, $firstcap, $HTML, $left, $lines, $ltrim, $normspaces, $right, $rtrim, $trim } from "./strings";
 import { $dayisvalid, $dayOfWeekFromTimestamp, $dayOfYear, $hourFromTimestamp, $insettimestamp, $isleap, $minuteFromTimestamp, $secondFromTimestamp, $timeisvalid, $timestamp, $timestampWithoutTime, $weekOfYear, TSDate } from "./tsdate";
 import { TSDefaults, $tmp, $locales, $country, $language, $currency, $default } from "./tsdefaults";
-import { TSError } from "./tserrors";
 import { TSFusionProcedure, TSFusionTemplate } from "./tsfusion";
 import { $iscollection } from "./tsobject";
-import { Bytes, Nullable, TSDictionary } from "./types";
 import { $insp, $inspect, $stack, $term, $termclean } from "./utils";
 
 /** @internal */

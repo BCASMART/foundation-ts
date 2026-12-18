@@ -1,10 +1,14 @@
+import { Nullable, TSDictionary } from "./types";
+
+// core imports
 import { $ftrim, $isfunction, $isproperty, $ok, $strlen, $value } from "./core";
 import { TSError } from "./tserrors";
-import { $jsonSchema, TSJSONSchemaOptions } from "./tsjsonschema";
+
+// other foundation imports
+import { __compareNames, __factorizeJSONSchemas, __rawJSONSchema, TSJSONSchemaFactorizationOptions, TSJSONSchemaOptions, TSJSONSchemaRoot } from "./tsjsonschema";
 import { TSLeafOptionalNode, TSNode, TSParser } from "./tsparser";
 import { Verb } from "./tsrequest";
 import { TSEndPoint, TSEndPointController, TSEndpointsDefinition } from "./tsserver_types";
-import { Nullable, TSDictionary } from "./types";
 import { $yaml } from "./yaml";
 
 /**
@@ -19,7 +23,8 @@ import { $yaml } from "./yaml";
  *   The 'default' response is the JSON error sent by TSServer (see TSServerError component)
  * - the summary, description, tags, operationId and deprecated fields of the end points are copied
  * 
- * The schemas are JSON Schema 2020-12 schemas (see $jsonSchema())
+ * The schemas are JSON Schema 2020-12 schemas (see $jsonSchema()). The repeated ones are always factorized
+ * in components/schemas for the whole document (see TSJSONSchemaFactorizationOptions)
  * 
  * The document is returned as an object by default, or as a string with the
  * format option: 'json' (JSON.stringify() with a 2 spaces indentation) or 'yaml' (see $yaml())
@@ -38,7 +43,7 @@ export interface TSOpenAPIServer {
     description?:string | null ;
 }
 
-export interface TSOpenAPIOptions {
+export interface TSOpenAPIOptions extends TSJSONSchemaFactorizationOptions {
     servers?:TSOpenAPIServer[] | null ;
 }
 
@@ -81,18 +86,38 @@ function _openAPIObject(definitions:Nullable<TSDictionary<TSEndpointsDefinition>
     if (opts?.servers?.length) { doc.servers = opts.servers.map(_server) ; }
 
     const paths:TSDictionary = {} ;
+    const roots:TSJSONSchemaRoot[] = [] ;
     for (const [path, definition] of Object.entries($value(definitions, {}))) {
-        const [openAPIPath, parameters] = _pathAndParameters(path) ;
+        const [openAPIPath, parameters] = _pathAndParameters(path, roots) ;
         const item:TSDictionary = $value(paths[openAPIPath], {}) ;
         for (const [verb, ep] of _endPoints(definition)) {
             const method = verb.toLowerCase() ;
-            if (!$ok(item[method])) { item[method] = _operation(ep, parameters, path) ; }
+            if (!$ok(item[method])) { item[method] = _operation(ep, parameters, path, $value(ep.operationId, `${method} ${path}`), roots) ; }
         }
         paths[openAPIPath] = item ;
     }
     doc.paths = paths ;
-    doc.components = { schemas:{ TSServerError:__TSServerErrorSchema } } ;
+    const schemas = __factorizeJSONSchemas(roots, $value(opts, {}), '#/components/schemas/', true, [TSSERVER_ERROR_SCHEMA]) ;
+    if (!$ok(schemas)) { TSError.throw('$openAPIDocument(): invalid schemas option', { schemas:opts?.schemas }) ; }
+    doc.components = { schemas:_sorted({ ...schemas, [TSSERVER_ERROR_SCHEMA]:__TSServerErrorSchema }) } ;
     return doc ;
+}
+
+const TSSERVER_ERROR_SCHEMA = 'TSServerError' ;
+
+function _sorted(d:TSDictionary):TSDictionary {
+    const ret:TSDictionary = {} ;
+    for (const k of Object.keys(d).sort(__compareNames)) { ret[k] = d[k] ; }
+    return ret ;
+}
+
+type _TSSchemaRootInfo = Omit<TSJSONSchemaRoot, 'holder' | 'key'> ;
+
+// the schema is factorized with the other ones at the end
+function _schemaAt(roots:TSJSONSchemaRoot[], holder:TSDictionary, schema:Nullable<TSDictionary>, info:_TSSchemaRootInfo):TSDictionary {
+    holder.schema = schema ;
+    roots.push({ holder:holder, key:'schema', ...info }) ;
+    return holder ;
 }
 
 const __TSServerErrorSchema = {
@@ -134,18 +159,19 @@ function _endPoints(definition:TSEndpointsDefinition):Array<[Verb, TSEndPoint]> 
 // the parametric tokens {name} or {name:type} of a path (see TSServerEndPoint)
 const __TSPathTokenRegex = /\{([A-Za-z][\w.-]*)(?::([A-Za-z][A-Za-z0-9]*))?\}/g ;
 
-function _pathAndParameters(path:string):[string, TSDictionary[]] {
+function _pathAndParameters(path:string, roots:TSJSONSchemaRoot[]):[string, TSDictionary[]] {
     const parameters:TSDictionary[] = [] ;
     const openAPIPath = $ftrim(path).replaceAll(__TSPathTokenRegex, (_, name:string, type?:string) => {
-        const schema = $jsonSchema($value(type?.toLowerCase(), 'string') as TSLeafOptionalNode, { context:'url' }) ;
+        const schema = __rawJSONSchema($value(type?.toLowerCase(), 'string') as TSLeafOptionalNode, { context:'url' }) ;
         if (!$ok(schema)) { TSError.throw(`$openAPIDocument(): unknown type '${type}' of token '${name}' in path '${path}'`, { path:path }) ; }
-        parameters.push({ name:name, in:'path', required:true, schema:schema }) ;
+        parameters.push(_schemaAt(roots, { name:name, in:'path', required:true }, schema, { hint:name, property:true })) ;
         return `{${name}}` ;
     }) ;
     return [openAPIPath, parameters] ;
 }
 
-function _operation(ep:TSEndPoint, pathParameters:TSDictionary[], path:string):TSDictionary {
+// name is the source of the names of the shared root schemas (eg. 'createCompany Body')
+function _operation(ep:TSEndPoint, pathParameters:TSDictionary[], path:string, name:string, roots:TSJSONSchemaRoot[]):TSDictionary {
     const op:TSDictionary = {} ;
     if ($strlen(ep.summary)) { op.summary = ep.summary ; }
     if ($strlen(ep.description)) { op.description = ep.description ; }
@@ -153,14 +179,14 @@ function _operation(ep:TSEndPoint, pathParameters:TSDictionary[], path:string):T
     if ($strlen(ep.operationId)) { op.operationId = ep.operationId ; }
     if (ep.deprecated) { op.deprecated = true ; }
 
-    const parameters = [...pathParameters, ..._queryParameters(_parser(ep.query as TSNode, 'query', path))] ;
+    const parameters = [...pathParameters, ..._queryParameters(_parser(ep.query as TSNode, 'query', path), name, path, roots)] ;
     if (parameters.length) { op.parameters = parameters ; }
 
     const body = _parser(ep.body, 'body', path) ;
     if ($ok(body)) {
-        op.requestBody = { required:body.mandatory, content:{ 'application/json':{ schema:$jsonSchema(body) } } } ;
+        op.requestBody = { required:body.mandatory, content:{ 'application/json':_schemaAt(roots, {}, __rawJSONSchema(body), { hint:`${name} Body`, path:path }) } } ;
     }
-    op.responses = _responses(_parser(ep.response, 'response', path)) ;
+    op.responses = _responses(_parser(ep.response, 'response', path), name, path, roots) ;
     return op ;
 }
 
@@ -172,26 +198,26 @@ function _parser(node:Nullable<TSNode>, kind:string, path:string):TSParser|null 
     return parser ;
 }
 
-function _queryParameters(parser:TSParser|null):TSDictionary[] {
+function _queryParameters(parser:TSParser|null, name:string, path:string, roots:TSJSONSchemaRoot[]):TSDictionary[] {
     if (!$ok(parser)) { return [] ; }
     const opts:TSJSONSchemaOptions = { context:'url' } ;
     const d = parser.__description() ;
     if (d.kind !== 'object') {
         // a dictionary (or a non object query): a free form parameter
-        return [{ name:'query', in:'query', required:parser.mandatory, style:'form', explode:true, schema:$jsonSchema(parser, opts) }] ;
+        return [_schemaAt(roots, { name:'query', in:'query', required:parser.mandatory, style:'form', explode:true }, __rawJSONSchema(parser, opts), { hint:`${name} Query`, path:path, suffix:'Query' })] ;
     }
-    return Object.entries(d.properties!).map(([name, child]) => {
-        const p:TSDictionary = { name:name, in:'query', required:child.mandatory, schema:$jsonSchema(child, opts) } ;
+    return Object.entries(d.properties!).map(([key, child]) => {
+        const p = _schemaAt(roots, { name:key, in:'query', required:child.mandatory }, __rawJSONSchema(child, opts), { hint:key, property:true, path:path }) ;
         if (child.nodeType() === 'array') { p.style = 'form' ; p.explode = true ; } // repeated keys
         return p ;
     }) ;
 }
 
-function _responses(parser:TSParser|null):TSDictionary {
+function _responses(parser:TSParser|null, name:string, path:string, roots:TSJSONSchemaRoot[]):TSDictionary {
     const success:TSDictionary = { description:'Successful response' } ;
-    if ($ok(parser)) { success.content = { 'application/json':{ schema:$jsonSchema(parser, { output:true }) } } ; }
+    if ($ok(parser)) { success.content = { 'application/json':_schemaAt(roots, {}, __rawJSONSchema(parser, { output:true }), { hint:`${name} Response`, path:path, output:true }) } ; }
     return {
         '200':success,
-        'default':{ description:'Error response', content:{ 'application/json':{ schema:{ $ref:'#/components/schemas/TSServerError' } } } }
+        'default':{ description:'Error response', content:{ 'application/json':{ schema:{ $ref:`#/components/schemas/${TSSERVER_ERROR_SCHEMA}` } } } }
     } ;
 }

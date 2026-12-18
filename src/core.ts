@@ -1,10 +1,17 @@
-// Leaf module holding the primitive helpers needed by tserrors.ts. It must only import (at
-// runtime) leaf modules (types.ts, string_tables.ts) so that tserrors.ts stays out of any
-// import cycle. Not exported from index.ts: every function here is re-exported, with the same
-// name and the same function object, by its historical module (commons, strings, utils).
-import { Bytes, int, INT_MAX, INT_MAX_BIG, INT_MIN, INT_MIN_BIG, NormativeStringEncoding, Nullable, StringEncoding, TSDataLike, uint, UINT_MAX, UINT_MAX_BIG, UINT_MIN, UINT_MIN_BIG } from "./types";
-import type { TSData } from "./tsdata";
+// Leaf module with core primitive functions. 
+// It must only import (at runtime) leaf modules 
+// like types.ts, string_tables.ts ... so that other core modules and tserrors.ts 
+// stays out of any import cycle. 
+// Not exported from index.ts: every function here is re-exported, with the same
+// and the same function object, by its historical module 
+// (commons, compare, number, strings, utils).
+import { Ascending, Bytes, Comparison, Descending, INT_MAX, INT_MIN, NormativeStringEncoding, Nullable, StringEncoding, TSDataLike, uint, UINT_MAX, Same } from "./types";
+
+// core imports
 import { FoundationStringEncodingsMap, FoundationWhiteSpacesNumberCodeSet, FoundationWhiteSpacesStringCodeSet } from "./string_tables";
+
+// other foundation types imports
+import type { TSData } from "./tsdata";
 
 export function $defined<T>(o: T): o is Exclude<T, undefined>
 { return o !== undefined ; }
@@ -235,43 +242,176 @@ const __capacitiesForCounts = [
     /* 112 */ 256, 256, 256, 256, 256, 256, 256, 256,
     /* 120 */ 256, 256, 256, 256, 256, 256, 256, 256] ;
 
-export function $toint(v:Nullable<string|number|bigint>, defaultValue:int=<int>0) : int
+
+export function $hasproperties(obj:any, properties:Nullable<string[]>)
 {
-    if (!$ok(v)) { return defaultValue ; }
-    else if (typeof v === 'bigint') {
-        v = v >= INT_MIN_BIG && v <= INT_MAX_BIG ? Number(v) : defaultValue ;
-    }
-    else if (typeof v === 'string') { v = Number.parseInt(v, 10) ; }
-    return Number.isNaN(v) ? defaultValue : Math.max(INT_MIN, Math.trunc(Math.min(v, INT_MAX))) as int ;
+    if (!$isobject(obj) || !$count(properties)) { return false ; } // if obj is undefined or null it's not an object
+    for (let p of properties!) { if (!p.length || !(p in obj)) return false ; }
+    return true ;
 }
 
-export function $tounsigned(v:Nullable<string|number>, defaultValue:uint=<uint>0) : uint
+// own enumerable keys only : getOwnPropertyNames() would also return non-enumerable
+// own properties, e.g. an Array's own "length" — $objectcount([1,2,3]) must stay 3.
+export function $keys<T>(o:Nullable<T>):Array<keyof T> { return $ok(o) ? Object.keys(o!) as (keyof T)[] : [] ; }
+
+export function $objectcount(o:any) : number 
 {
-    if (!$ok(v)) { return defaultValue ; }
-    else if (typeof v === 'bigint') {
-        v = v >= UINT_MIN_BIG && v <= UINT_MAX_BIG ? Number(v) : defaultValue ;
+    if (o instanceof Map) { return o.size ; }
+    return $isobject(o) ? $keys(o).length : 0 ;
+}
+
+export function $numcompare(a:number, b:number):Comparison {
+    if (_isnan(a) || _isnan(b)) { return undefined ; }
+    if (a === b) { return Same ; }
+    return a < b ? Ascending : Descending ;
+}
+
+const __VERSION_BASE = 10_000 ;   // each major, minor and patch component must be < 10 000
+const __VERSION_FINAL = 999 ;     // pre-release part of a final (released) version
+// the first version found in the string (not anchored, so 'Build 1.3.4' or 'v1.2' are accepted)
+const __VersionRegex = /(\d+)(?:\.(\d+))?(?:\.(\d+))?/ ;
+// a pre-release tag directly following the version, or after '-' or '.' (eg. '-beta.2', 'rc1', '.alpha', 'b2')
+const __VersionAttachedPreRegex = /^[-.]?([A-Za-z]+)(?:[-.]?(\d+))?/ ;
+// alpha, beta or rc (whole words) after one or more spaces (eg. ' beta 2', ' RC1'). The short forms are refused here.
+const __VersionSpacedPreRegex = /^\s+(alpha|beta|rc)(?!\p{L})(?:(?:[-.]|\s+)?(\d+))?/iu ;
+// a semver build number: '+45', '+build.45', '+ build 45'...
+const __VersionPlusBuildRegex = /^\+\s*(?:build(?:[-.]|\s+)?)?(\d+)/i ;
+// a build word: 'build45', '-build.45', 'build 45', '(build 45)'... (applied after the leading spaces are removed)
+const __VersionWordBuildRegex = /^(?:[-.]|\(\s*)?build(?:[-.]|\s+)?(\d+)/i ;
+const __VersionPreReleases = new Map<string, number>([['a', 100], ['alpha', 100], ['b', 200], ['beta', 200], ['rc', 300]]) ;
+
+interface ParsedVersion { value:number ; build:number }
+const __InvalidVersion:ParsedVersion = { value:0, build:0 } ;
+
+// the build number following the version and its pre-release (0 if absent)
+function __versionbuild(rest:string):number {
+    let b:RegExpExecArray|null = null ;
+    if (rest.startsWith('+')) { b = __VersionPlusBuildRegex.exec(rest) ; }
+    else {
+        const t = rest.trimStart() ;
+        // '-' or '.' must directly follow the version (' -build45' is not a build)
+        if (t.length === rest.length || !/^[-.]/.test(t)) { b = __VersionWordBuildRegex.exec(t) ; }
     }
-    else if (typeof v === 'string') { v = Number.parseInt(v, 10) ; }
-    return Number.isNaN(v) ? defaultValue : Math.max(UINT_MIN, Math.trunc(Math.min(v, UINT_MAX))) as uint ;
+    return b ? Number.parseInt(b[1], 10) : 0 ;
+}
+
+// parses the version string only once: its comparable value (see $version2number()) and its build number (0 if absent)
+function __parseversion(version:Nullable<string>):ParsedVersion {
+    if (typeof version !== 'string' || !version.length) { return __InvalidVersion ; }
+    const m = __VersionRegex.exec(version) ;
+    if (!m) { return __InvalidVersion ; }
+    const [major, minor, patch] = [m[1], m[2], m[3]].map(s => s ? Number.parseInt(s, 10) : 0) ;
+    if (major >= __VERSION_BASE || minor >= __VERSION_BASE || patch >= __VERSION_BASE) { return __InvalidVersion ; }
+
+    let rest = version.slice(m.index + m[0].length) ;
+    let pre = __VERSION_FINAL ;
+    let p = __VersionAttachedPreRegex.exec(rest) ;
+    // 'build' is never a pre-release tag (so '1.2.3build45' is a build, while '1.2.3b45' is a beta)
+    if (p?.[1].toLowerCase() === 'build') { p = null ; }
+    p ??= __VersionSpacedPreRegex.exec(rest) ;
+    if (p) {
+        const n = p[2] ? Number.parseInt(p[2], 10) : 0 ;
+        if (n > 99) { return __InvalidVersion ; }
+        pre = (__VersionPreReleases.get(p[1].toLowerCase()) ?? 0) + n ;
+        rest = rest.slice(p[0].length) ;
+    }
+    return {
+        value:((major * __VERSION_BASE + minor) * __VERSION_BASE + patch) * 1000 + pre,
+        build:__versionbuild(rest)
+    } ;
 }
 
 /**
- * rounds half away from zero to decimalPlaces (clamped in [-22, 22], default 0).
- * Values with nothing left to round (|v| scaled >= 2^52, non finite) are returned as is.
+ * Converts a version string into a number which can be compared to other versions numbers.
+ *
+ * The first version found in the string is used (eg. 'v1.2', 'Build 1.3.4'). Minor and patch
+ * are 0 if absent. The number is `((major * 10000 + minor) * 10000 + patch) * 1000 + pre` where `pre`
+ * (3 digits) encodes the pre-release tag following the version:
+ *   - no tag (final version): 999
+ *   - `alpha` or `a` followed by an optional number N: 100 + N
+ *   - `beta` or `b` followed by an optional number N: 200 + N
+ *   - `rc` followed by an optional number N: 300 + N
+ *   - any other tag (`dev`, `snapshot`, `pre`...) followed by an optional number N: N
+ * so that `alpha < beta < rc < final` for the same version.
+ *
+ * A tag may directly follow the version or be preceded by `-` or `.`, and may be followed by `-` or `.`
+ * before its number (`1.2.3-beta.2`, `1.2.3beta2`, `1.2.3-b.2`). After one or more spaces, only the
+ * whole words `alpha`, `beta` and `rc` are pre-release tags (`1.2.3 beta 2`, `1.2.3 RC1`): the short forms
+ * `a` and `b` and any other word are then ignored, so `1.2.3 (build 45)` is a final version.
+ *
+ * A build number (`+45`, `+build.45`, `build45`, `build-45`, `build 45`, `(build 45)`...) is ignored
+ * by this function: `1.2.3 build 45` and `1.2.3` give the same number. Use $versioncompare() to also
+ * compare the builds of the same version.
+ *
+ * Limits: major, minor and patch must be < 10 000 and N must be <= 99.
+ * The result is always <= Number.MAX_SAFE_INTEGER.
+ *
+ * @returns 0 for an invalid version (no version found or limits exceeded):
+ * an invalid version is sorted before all the valid ones.
  */
-export function $round(v:number, decimalPlaces?:Nullable<number>):number {
-    const d = Math.max(-22, Math.min(22, $toint(decimalPlaces, 0 as int))) ;
-    const p = Math.pow(10, Math.abs(d)) ; // exact for |d| <= 22
-    const x = d >= 0 ? v * p : v / p ;
-    if (!Number.isFinite(x) || Math.abs(x) >= 4503599627370496) { return v ; } // 2^52: no fractional part left
-    const r = Math.sign(x) * Math.round(Math.abs(x) * (1 + Number.EPSILON)) ;
-    return d >= 0 ? r / p : r * p ;
+export function $version2number(version:Nullable<string>):number
+{ return __parseversion(version).value ; }
+
+/**
+ * Compares two versions strings using their $version2number() values (an invalid version
+ * is sorted before all the valid ones, two invalid versions are the same). When these values
+ * are the same, their build numbers are compared (an absent build number is 0), so that
+ * `1.2.3 build 45` < `1.2.3 build 86` and `1.2.3-beta.2+45` < `1.2.3-beta.2+86`.
+ * Each string is parsed only once.
+ */
+export function $versioncompare(a:Nullable<string>, b:Nullable<string>):Comparison {
+    const va = __parseversion(a), vb = __parseversion(b) ;
+    const c = $numcompare(va.value, vb.value) ;
+    return c === Same ? $numcompare(va.build, vb.build) : c ;
 }
 
-export function $fpad2(v: number, failedChar?:Nullable<string>) : string { return $fpad(v,2, failedChar) ; }
-export function $fpad3(v: number, failedChar?:Nullable<string>) : string { return $fpad(v,3, failedChar) ; }
-export function $fpad4(v: number, failedChar?:Nullable<string>) : string { return $fpad(v,4, failedChar) ; }
-export function $fpad(v: number, pad:number, failedChar?:Nullable<string>) : string {
-    if ($isunsigned(v)) { return v.toString().padStart(pad, '0') ; }
-    return ''.padStart(pad, $strlen(failedChar) === 1 ? failedChar! : 'X') ;
+export function $isipv4(o:any):o is string
+{ return typeof o === 'string' && __IPV4Regex.test($ftrim(o)) ; }
+
+export function $isipv6(o:any):o is string
+{ return typeof o === 'string' && __IPV6Regex.test($ftrim(o)) ; }
+
+export function $isipaddress(o:any):o is string
+{ 
+    if (typeof o !== 'string') { return false ; }
+    o = $ftrim(o) ; 
+    return __IPV4Regex.test(o) || __IPV6Regex.test(o) ; 
 }
+
+const __IPV4Regex = _ipv4Regex() ;
+const __IPV6Regex = _ipv6Regex() ;
+
+// IPv4 address: 4 decimal bytes, leading zeros accepted (eg. 010.001.1.1)
+function _ipv4Regex():RegExp {
+    const b = String.raw`(?:25[0-5]|2[0-4]\d|[01]?\d\d?)` ;
+    return new RegExp(String.raw`^${b}(?:\.${b}){3}$`) ;
+}
+
+/**
+ * IPv6 address: 8 groups of 1 to 4 hexadecimal digits, where a run of null groups
+ * may be compressed with '::' and where the 2 last groups may be written as an IPv4
+ * address (without leading zeros), followed by an optional zone index (eg. %eth0).
+ * There is one alternative per number of groups before the '::' (or per form if no '::').
+ * All groups are non capturing and all quantifiers are bounded except the zone index one,
+ * which avoids any polynomial backtracking.
+ * WARNING: the tested string must have been trimmed with $ftrim() before: the regex does
+ * not handle leading or trailing spaces ($ftrim() removes all the \s characters)
+ */
+function _ipv6Regex():RegExp {
+    const h = String.raw`[\da-f]{1,4}` ;
+    const b = String.raw`(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)` ;
+    const v4 = String.raw`${b}(?:\.${b}){3}` ;
+    const forms = [
+        `(?:${h}:){7}(?:${h}|:)`,
+        `(?:${h}:){6}(?::${h}|${v4}|:)`,
+        `(?:${h}:){5}(?:(?::${h}){1,2}|:${v4}|:)`,
+        `(?:${h}:){4}(?:(?::${h}){1,3}|(?::${h})?:${v4}|:)`,
+        `(?:${h}:){3}(?:(?::${h}){1,4}|(?::${h}){0,2}:${v4}|:)`,
+        `(?:${h}:){2}(?:(?::${h}){1,5}|(?::${h}){0,3}:${v4}|:)`,
+        `${h}:(?:(?::${h}){1,6}|(?::${h}){0,4}:${v4}|:)`,
+        `:(?:(?::${h}){1,7}|(?::${h}){0,5}:${v4}|:)`,
+    ] ;
+    return new RegExp(`^(?:${forms.join('|')})(?:%.+)?$`, 'i') ;
+}
+
+function _isnan(x:any):boolean { return typeof x !== 'number' || Number.isNaN(x) ; }

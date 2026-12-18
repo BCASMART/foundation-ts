@@ -1,9 +1,16 @@
 import { INT16_MIN, INT16_MAX, INT32_MAX, INT32_MIN, Nullable, UINT32_MAX, UINT16_MAX, INT8_MIN, INT8_MAX, UINT8_MAX, UINT_MAX, TSDictionary, INT_MIN, INT_MAX, TSCountrySet, TSCurrencySet, TSLanguageSet, TSContinentSet, language, continent, currency, country } from "./types";
-import { $UUID, $email, $int, $isdataobject, $isemail, $isphonenumber, $isurl, $isuuid, $keys, $objectcount, $string, $unsigned, $isipaddress, $isipv4, $isipv6 } from "./commons";
-import { $count, $defined, $ftrim, $isarray, $isbool, $isfunction, $isint, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $ok, $strlen, $value, __isURL } from "./core";
-import { $bufferFromHexaString, $decodeBase64, $decodeBase64URL, $encodeBase64, $encodeBase64URL, $encodeHexa, __base64InvalidIndex } from "./data";
-import { $ascii, $camelCase, $kebabCase, $pascalCase, $snakeCase } from "./strings";
 
+// core imports
+import { $UUID, $email, $string } from "./stringcore";
+import { $int, $unsigned } from "./numbercore";
+import { $count, $defined, $ftrim, $isarray, $isbool, $isfunction, $isint, $isnumber, $isobject, $issafekey, $isstring, $isunsigned, $ok, $strlen, $value, __isURL, $keys, $objectcount, $isipaddress, $isipv4, $isipv6 } from "./core";
+import { $decodeBase64, $decodeBase64URL, __base64InvalidIndex } from "./bytescore";
+import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $isdataobject, $isemail, $isphonenumber, $isurl, $isuuid } from "./commons";
+import { $bufferFromHexaString, $encodeBase64, $encodeBase64URL, $encodeHexa } from "./data";
+import { $ascii, $camelCase, $kebabCase, $pascalCase, $snakeCase } from "./strings";
 import { TSCharset } from "./tscharset";
 import { TSColor, TSColorSpace } from "./tscolor";
 import { TSCountry } from "./tscountry";
@@ -13,9 +20,6 @@ import { TSDocumentFormat, TSDocumentFormats } from "./tsgeometry";
 import { TSPhoneNumber } from "./tsphonenumber";
 import { TSURL } from './tsurl';
 import { $iscollection, TSCollection } from "./tsobject";
-
-import { TSError } from "./tserrors";
-
 import { $inspect, $jsonparse } from "./utils";
 
 
@@ -102,10 +106,10 @@ export type TSParserNatifier    = TSParserAction<TSNativeValue> ;
 
 export type TSExtendedLeafNode = { 
     _type: TSLeafOptionalNode ; 
-    _mandatory?:boolean ; // you can have mandatory 
+    _mandatory?:boolean | null ; // you can have mandatory 
     _default?:any ;       // or default but not both
     _enum?:TSDictionary<number|string> | Array<string|number> ;
-    _exportAsEnum?:boolean ;
+    _exportAsEnum?:boolean | null ;
     _checker?:TSParserChecker ;
     _transformer?:TSParserTransformer ; 
     _natifier?:TSParserNatifier ;
@@ -117,7 +121,7 @@ export type TSLeafNode = TSLeafOptionalNode | TSMandatoryLeafNode | TSExtendedLe
 
 export type TSExtendedArrayNode = {
     _itemsType:TSNode ;
-    _mandatory?:boolean ; // usefull if we want a non mandatory array but _min and _max defined when the array is defined
+    _mandatory?:boolean | null ; // usefull if we want a non mandatory array but _min and _max defined when the array is defined
     _min?: number ;
     _max?: number ;
     _checker?:TSParserChecker ;
@@ -140,16 +144,17 @@ export enum TSCase {
 export type TSObjectNode = { [key: string]: TSNode } | {
     _keysType?:TSLeafOptionalNode ;
     _valueItemsType?:TSNode ; 
-    _normalizesKeys?:boolean ;  // dictionaries only: the keys are given in their interpreted form (eg. 'FR' for a 'fr' country key)
-    _acceptsUncheckedItems?:boolean ;
+    _normalizesKeys?:boolean | null ;  // dictionaries only: the keys are given in their interpreted form (eg. 'FR' for a 'fr' country key)
+    _acceptsUncheckedItems?:boolean | null ;
+    _dropsUncheckedItems?:boolean | null ;   // objects only: the non described items are accepted and removed from the result
     _checker?:TSParserChecker ;
     _transformer?:TSParserTransformer ; 
     _natifier?:TSParserNatifier ;
-    _mandatory?:boolean ;
+    _mandatory?:boolean | null ;
     _keysCase?:TSCase | null ;
     _aliases?:Map<string, string> | null ;
     _outputAliases?:Map<string, string> | null ;
-    _aliasUnsensitive?:boolean ;
+    _aliasUnsensitive?:boolean | null ;
 }
 
 export type TSNode = TSLeafNode | TSObjectNode | TSArrayNode | TSExtendedArrayNode ;
@@ -163,22 +168,23 @@ export interface TSParserDescription {
     type:TSParserNodeType ;
     mandatory:boolean ;
     specific:boolean ;                                  // has a specific checker or transformer
-    enumeration?:Array<string|number> ;                 // leaves
-    conversion?:TSDictionary<string|number> ;
-    exportsAsEnum?:boolean ;
+    enumeration?:Array<string|number> | null ;                 // leaves
+    conversion?:TSDictionary<string|number> | null ;
+    exportsAsEnum?:boolean | null ;
     defaultValue?:any ;
-    options?:TSDictionary ;
-    min?:number ;                                       // arrays
-    max?:number ;
-    items?:TSParser ;
-    properties?:TSDictionary<TSParser> ;                // objects
-    acceptsUncheckedItems?:boolean ;
-    keysCase?:TSCase ;
-    aliases?:Map<string, string> ;
-    outputAliases?:Map<string, string> ;
-    keys?:TSParser ;                                    // dictionaries
-    values?:TSParser ;
-    normalizesKeys?:boolean ;
+    options?:TSDictionary | null ;
+    min?:number | null ;                                       // arrays
+    max?:number | null ;
+    items?:TSParser | null ;
+    properties?:TSDictionary<TSParser> | null ;                // objects
+    acceptsUncheckedItems?:boolean | null ;
+    dropsUncheckedItems?:boolean | null ;
+    keysCase?:TSCase | null ;
+    aliases?:Map<string, string> | null ;
+    outputAliases?:Map<string, string> | null ;
+    keys?:TSParser | null ;                                    // dictionaries
+    values?:TSParser | null ;
+    normalizesKeys?:boolean | null ;
 }
 
 export abstract class TSParser {
@@ -277,9 +283,9 @@ class TSDictionaryParser extends TSParser {
         if ($ok(keysParser.includedDefaultValue()) || $ok(valuesParser.includedDefaultValue())) {
             this.errors.push(`_keysParser or _valuesParser cannot contain a default value`) ;
         }
-        if ($defined(m) && !$isbool(m)) { this.errors.push(`_mandatory field should be a boolean`) ; }
+        if ($ok(m) && !$isbool(m)) { this.errors.push(`_mandatory field should be a boolean`) ; }
         if ($ok(node._keysCase)) { this.errors.push(`_keysCase field should not be set for a dictionary`) ; }
-        if ($defined(node._normalizesKeys) && !$isbool(node._normalizesKeys)) { this.errors.push(`_normalizesKeys field should be a boolean`) ; }
+        if ($ok(node._normalizesKeys) && !$isbool(node._normalizesKeys)) { this.errors.push(`_normalizesKeys field should be a boolean`) ; }
         this._normalizesKeys = !!node._normalizesKeys ;
         
         this._keysParser = keysParser as TSLeafParser ;
@@ -386,6 +392,7 @@ class TSObjectParser extends TSParser {
     private readonly _keyTransform:(s:string)=>string = (s:string) => s ;
     private readonly _keysCase:TSCase = TSCase.standard ;
     private readonly _acceptsUncheckedItems:boolean ;
+    private readonly _dropsUncheckedItems:boolean ;
     private readonly _defaultValueKeys:string[] = [] ; 
     private readonly _aliases:Map<string, string> ;
     private readonly _outputAliases:Map<string, string> ;
@@ -395,7 +402,7 @@ class TSObjectParser extends TSParser {
         const m = node._mandatory ;
         super(!!m, node._checker as any, node._transformer as any, node._natifier as any) ;
 
-        if ($defined(m) && !$isbool(m)) { this.errors.push(`_mandatory field should be a boolean`) ; }
+        if ($ok(m) && !$isbool(m)) { this.errors.push(`_mandatory field should be a boolean`) ; }
 
         const l = $value(node._keysCase as Nullable<TSCase>, TSCase.standard) ;
         const kt = InternalCasingMap[l]
@@ -407,6 +414,9 @@ class TSObjectParser extends TSParser {
             this._keysCase = l ;
         }
         this._acceptsUncheckedItems = acceptsUncheckedItems ;
+        const d = node._dropsUncheckedItems ;
+        if ($ok(d) && !$isbool(d)) { this.errors.push(`_dropsUncheckedItems field should be a boolean`) ; }
+        this._dropsUncheckedItems = d === true ;
         this._itemsParsers = itemsParsers ;
         this._count = $objectcount(itemsParsers) ;
         this._aliasUnsensitive = !!node._aliasUnsensitive ;
@@ -426,7 +436,7 @@ class TSObjectParser extends TSParser {
     /** @internal */
     public override __description():TSParserDescription { return { 
         ...super.__description(), kind:'object', properties:{ ...this._itemsParsers }, acceptsUncheckedItems:this._acceptsUncheckedItems,
-        keysCase:this._keysCase, aliases:new Map(this._aliases), outputAliases:new Map(this._outputAliases)
+        dropsUncheckedItems:this._dropsUncheckedItems, keysCase:this._keysCase, aliases:new Map(this._aliases), outputAliases:new Map(this._outputAliases)
     } ; }
 
     // an item key is resolved with the aliases first, then with the keys case
@@ -456,7 +466,8 @@ class TSObjectParser extends TSParser {
             _check: this._check,
             _transform: this._transform,
             _natify: this._natify,
-            _acceptsUncheckedItems: this._acceptsUncheckedItems
+            _acceptsUncheckedItems: this._acceptsUncheckedItems,
+            _dropsUncheckedItems: this._dropsUncheckedItems
         } ;
         if (this._keysCase !== 'standard') { ret._keysCase = this._keysCase ; }
         if (this._aliases.size > 0) { ret._aliases = this._aliases ; }
@@ -498,7 +509,8 @@ class TSObjectParser extends TSParser {
         if (founds.has(k)) { return _serror(opts, path, `.${k} is present several times`) ; }
         const struct = this._itemsParsers[k] ;
         // the acceptsUncheckedItems option is used for all the objects (it used to be ignored)
-        if (!$ok(struct)) { return this._acceptsUncheckedItems || !!opts?.acceptsUncheckedItems || _serror(opts, path, `.${k} is unknown`) ; }
+        // with _dropsUncheckedItems, a non described item is accepted (it will be removed by rawInterpret() and rawEncode())
+        if (!$ok(struct)) { return this._dropsUncheckedItems || this._acceptsUncheckedItems || !!opts?.acceptsUncheckedItems || _serror(opts, path, `.${k} is unknown`) ; }
         founds.add(k) ;
         // @ts-ignore
         return struct._validate(v, `${itemsPath}.${k}`, opts) ;
@@ -531,6 +543,7 @@ class TSObjectParser extends TSParser {
             if (!$issafekey(key)) { continue ; } // '__proto__', 'constructor' and 'prototype' are ignored (see $issafekey())
             const k = this._resolvedKey(key) ;
             const struct = this._itemsParsers[k] ;
+            if (!$ok(struct) && this._dropsUncheckedItems) { continue ; } // a non described item is removed
             // if this just a non described item, we keep it as it was
             const res = $ok(struct) ? struct.rawInterpret(v, opts) : v ;
             if ($ok(res) || !$ok(struct)) { ret[k] = res ; }
@@ -554,6 +567,7 @@ class TSObjectParser extends TSParser {
             if (!$issafekey(key)) { continue ; } // '__proto__', 'constructor' and 'prototype' are ignored (see $issafekey())
             const k = this._resolvedKey(key) ;
             const struct = this._itemsParsers[k] ;
+            if (!$ok(struct) && this._dropsUncheckedItems) { continue ; } // a non described item is removed
             // a non described item (accepted with _acceptsUncheckedItems) is kept as it was, like in rawInterpret()
             // the options are given to the items parsers (the context used to be lost for the object items)
             const res = $ok(struct) ? struct.rawEncode(v, opts) : v ; 
@@ -593,7 +607,7 @@ class TSArrayParser extends TSParser {
 
         super($ok(m) ? !!m : min > 0, node._checker, node._transformer, node._natifier as any) ;
 
-        if ($defined(m) && !$isbool(m)) { this.errors.push(`_mandatory field should be a boolean`) ; }
+        if ($ok(m) && !$isbool(m)) { this.errors.push(`_mandatory field should be a boolean`) ; }
 
         this._min = min ;
         this._max = max ;
@@ -887,13 +901,13 @@ class TSLeafParser extends TSParser {
         return r ;
     }
 
-    public rawEncode(value:any, opts?:Nullable<TSParserOptions>, normalizes:boolean = true):any {
+    public rawEncode(value:any, opts?:Nullable<TSParserOptions>, normalizes:Nullable<boolean> = true):any {
         if (this._conversion && $isstring(value)) {
             value = $value(this._tagValue(value), value) ; 
         }
         // a non object value is encoded in the normalized form interpret() gives (eg. 'fra', ' fr ' or 250 give 'FR'
         // for a country, '12' gives 12 for a number, 'yes' gives true for a boolean). It used to be copied as it was
-        if (normalizes && this._encodesNormalized && $ok(value) && typeof value !== 'object') {
+        if ((normalizes ?? true) && this._encodesNormalized && $ok(value) && typeof value !== 'object') {
             value = this._convertIfString(value, this._localOptions(opts)) ;
         }
         if (this._exportAsEnum && $ok(this._reverse)) {
@@ -1148,7 +1162,7 @@ function _serror(opts:Nullable<TSParserOptions>, path:string, error:string):fals
 // into a tree of structures
 // no 'g' flag: with it, test() would keep its lastIndex from one key to the next one
 const IsFieldOrEnumRegex = /^[a-zA-Z][\w-]*$/ ; // \w is [A-Za-z0-9_]
-const InternalFieldsSet:ReadonlySet<string> = new Set(['_mandatory', '_default', '_keysCase', '_checker', '_transformer', '_natifier', '_acceptsUncheckedItems', '_aliases', '_outputAliases', '_aliasUnsensitive', '_normalizesKeys']) ;
+const InternalFieldsSet:ReadonlySet<string> = new Set(['_mandatory', '_default', '_keysCase', '_checker', '_transformer', '_natifier', '_acceptsUncheckedItems', '_dropsUncheckedItems', '_aliases', '_outputAliases', '_aliasUnsensitive', '_normalizesKeys']) ;
 const InternalCasingMap:{[key in TSCase]:(s:string)=>string} = {
     'standard':(s:string)=> s,
     'lowercase':(s:string)=> s.toLowerCase(),
@@ -1214,6 +1228,7 @@ function _arraySize(a:Array<any>, index:number, kind:string, errors:Nullable<str
 
 function _dictionaryConstruction(node:TSObjectNode, errors:Nullable<string[]>):TSParser|null {
     if ($ok(node._acceptsUncheckedItems)) {errors?.push('_acceptsUncheckedItems field cannot be set for a dictionary node definition') ; }
+    if ($ok(node._dropsUncheckedItems)) {errors?.push('_dropsUncheckedItems field cannot be set for a dictionary node definition') ; }
     if (!$ok(node._keysType)) { errors?.push('_keysType field is not set for dictionary node definition') ; }
     const keysParser = _validSubParser(node._keysType!, errors) ;
     if (!$ok(keysParser)) { return null ; }

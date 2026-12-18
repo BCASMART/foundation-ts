@@ -3,6 +3,8 @@
  ************************************************************************************/
 
 import { Nullable } from "./types";
+
+// core imports
 import { $isint, $ok } from "./core";
 import { TSError } from "./tserrors";
 
@@ -28,7 +30,6 @@ export const TSMinTimeStamp               = -TSSecsFrom00010101To20010101 ; // f
 
 /** @internal */
 export const TSMinYear                    = 1 ;             // the year of TSMinTimeStamp
-
 /** @internal */
 export const TSMaxYear                    = 275760 ;        // the year of TSMaxTimeStamp 
                                                             // from EPOCH in the future 
@@ -76,7 +77,7 @@ export interface DComp {
 }
 
 /** @internal - get an integer or infinite param for date methods or functions */
-export function __dateParam(fn:string, param:string, value:any, infinityAccepted: boolean = false, floatAccepted:boolean = false) : number {
+export function __dateParam(fn:string, param:string, value:any, infinityAccepted: Nullable<boolean> = false, floatAccepted:Nullable<boolean> = false) : number {
     if (!$ok(value)) { return 0 ; }
     if (typeof value !== 'number' || Number.isNaN(value)) { __dateParamError(fn, param, value, 'is not a number') ; }
     if (!Number.isFinite(value)) {
@@ -118,6 +119,32 @@ export function __timestamp(year: number, month: number, day: number, hours: num
     let leaps = Math.floor(year/4) - Math.floor(year/100) + Math.floor(year/400);
 
     return Math.floor((day + TSDaysInPreviousMonth[month] + 365 * year + leaps - TSDaysFrom00000229To20010101) * 86400) + hours * 3600 + minutes * 60 + seconds ;
+}
+
+/** @internal — true for an invalid Date (eg. new Date(NaN)) */
+export function __isInvalidJsDate(d:any):boolean { return d instanceof Date && Number.isNaN(d.getTime()) ; }
+
+/** @internal — how to describe a Date in a protected way */
+export function __jsDateDescription(d:Date) : string { return __isInvalidJsDate(d) ? 'Invalid Date' : d.toISOString() ; }
+
+/** @internal — the LOCAL components of a valid Date */
+export function __jsDateComponents(d:Date) : DComp {
+    return {
+        year:d.getFullYear(),
+        month:d.getMonth()+1,
+        day:d.getDate(),
+        hour:d.getHours(),
+        minute:d.getMinutes(),
+        second:d.getSeconds(),
+        dayOfWeek:d.getDay()
+    } ;
+}
+
+/** @internal — the timestamp of the LOCAL components of a Date (NaN for an invalid Date), clamped to [TSMinTimeStamp,
+ *  TSMaxTimeStamp]. The components of a valid Date are always valid (and its years are not limited to the TSDate ones) */
+export function __jsDateTimestamp(d:Date) : number {
+    if (Number.isNaN(d.getTime())) { return Number.NaN ; }
+    return __insetTimestamp(__timestamp(d.getFullYear(), d.getMonth()+1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds())) ;
 }
 
 // the time (value x multiplier, in seconds) is rounded to the nearest second, halves away from zero (so that

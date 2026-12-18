@@ -6,13 +6,13 @@ export type TSConstructor<T = unknown> = new (...args: any[]) => T;
 
 export interface TSClassElementDeclaration {
     element:string ;
-    enumerable?:boolean ;
-    configurable?:boolean ;
+    enumerable?:boolean | null ;
+    configurable?:boolean | null ;
 }
 
 export interface TSClassMethodDeclaration extends TSClassElementDeclaration {
     implementation:Function ;
-    writable?:boolean ;
+    writable?:boolean | null ;
 }
 
 export function $declareMethod<T>(cls:TSConstructor<T>, decl:TSClassMethodDeclaration):void 

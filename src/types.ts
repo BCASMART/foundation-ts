@@ -1,7 +1,9 @@
+// foundation import types
 import type { TSData } from "./tsdata";
 
 export type Opaque<V> = V & { readonly __opq__: unique symbol };
 export type Nullable<V> = V | null | undefined;
+export type NonNullFields<T> = { [K in keyof T]: Exclude<T[K], null> } ;
 
 // ========== number types =====================
 export type int8 	 = Opaque<number> ;
@@ -78,7 +80,7 @@ export type Bytes = uint8[]|Uint8Array|Buffer ;
 export type TSDataLike = Bytes|ArrayBuffer|TSData ;
 
 /** @internal — the key of the TSData method returning a view (no copy) on its logical bytes, so that the modules
- *  which cannot import tsdata.ts (import cycle) recognize a TSData (see __bytesView() in bytescheck.ts). It is
+ *  which cannot import tsdata.ts (import cycle) recognize a TSData (see __bytesView() in bytescore.ts). It is
  *  declared here because this module has no run time import: it is defined before the TSData class, whatever
  *  the order in which the modules are loaded */
 export const __tsdataBytes:unique symbol = Symbol('TSData bytes') ;
@@ -235,6 +237,7 @@ export type StringTranslation =     { [key in Languages]?:string } ;
 export type ContinentNames =        { [key in Continents]:string } ;
 
 // ========== interfaces =====================
+// Could we add |null to Address fields ? Check with usage
 export interface Address {
 	streetNumber?:string ;
 	street?:string ;
@@ -249,7 +252,8 @@ export enum Resp {
 	// info responses
 	Continue = 100,
 	SwitchingProtocol = 101,
-	Processing = 103,
+	Processing = 102,
+	EarlyHints = 103,
 
 	// success responses
 	OK = 200,
@@ -271,6 +275,7 @@ export enum Resp {
 	SeeOther = 303,
 	NotModified = 304,
 	UseProxy = 305,
+	/** @deprecated unused since HTTP/1.1 (RFC 9110) */
 	SwitchProxy = 306,
 	TemporaryRedirect = 307,
 	PermanentRedirect = 308,
@@ -299,7 +304,9 @@ export enum Resp {
 	Misdirected = 421,
 	Unprocessable = 422,
 	Locked = 423,
-	MethodFailure = 424,
+	/** @deprecated use Resp.FailedDependency (RFC 4918) */
+	MethodFailure = 424, // NOSONAR: deprecated alias of FailedDependency, kept for compatibility
+	FailedDependency = 424, // NOSONAR: same value as the deprecated MethodFailure (Resp[424] gives 'FailedDependency')
 	TooEarly = 425,
 	UpgradeRequired = 426,
 	PreconditionRequired = 428,

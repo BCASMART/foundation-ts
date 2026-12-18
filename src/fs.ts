@@ -36,20 +36,21 @@ import {
     sep
 } from 'path'; // NOSONAR: no 'node:' prefix for webpack 5
 
-import { homedir } from 'os';  // NOSONAR: no 'node:' prefix for webpack 5
+import { homedir, tmpdir } from 'os';  // NOSONAR: no 'node:' prefix for webpack 5
 
-import { $ftrim, $inbrowser, $isbool, $isstring, $isunsigned, $ok, $strlen, $value, $valueornull } from './core';
-import { $strings } from './commons';
-import { $tmp } from './tsdefaults';
-import { $uuid } from './crypto';
-import { $jsonparse } from './utils';
-import { TSData } from './tsdata';
-import { TSError } from './tserrors';
 import { Nullable } from './types';
-import { $asciifs } from './strings';
-import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
-import { $arrayset } from './array';
+
+// core imports
+import { $ftrim, $inbrowser, $isbool, $isstring, $isunsigned, $ok, $strlen, $value, $valueornull } from './core';
+import { $strings, $asciifs } from './stringcore';
+import { TSError } from './tserrors';
 import { $declareMethods, $freeze } from "./object";
+
+// other foundation imports
+import { $jsonparse } from './utils';
+import { TSData, __registerTSDataFileFunctions } from './tsdata';
+import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
+import { $uuid } from './crypto';
 
 /**
  * WARNING: paths functions internalImplementation does not exist on Windows,
@@ -213,6 +214,20 @@ export function $createDirectory(p: Nullable<string>, wantedMode?:Nullable<numbe
     return ret ; 
 }
 
+// the temporary directory belongs to the file system domain. It is read and changed
+// through TSDefaults.tmpDirectory / TSDefaults.setTmpDirectory() and $tmp() which keep the
+// public controls. It is computed on first use (TSDefaults pins it when constructed)
+let __tmpDirectoryPath:string|undefined ;
+
+/** @internal */
+export function __tmpDirectory():string {
+    __tmpDirectoryPath ??= $inbrowser() ? '' : tmpdir() ;
+    return __tmpDirectoryPath ;
+}
+
+/** @internal */
+export function __setTmpDirectory(path:string) { __tmpDirectoryPath = path ; }
+
 export function $filesize(src: Nullable<string>): number {
     TSError.assertNotInBrowser('$filesize');
     const stats = $stats(src);
@@ -224,10 +239,10 @@ export function $temporarypath(ext: Nullable<string> = '', src: Nullable<string>
     ext = $ftrim(ext);
     let file = $uniquefile(src);
     if ($strlen(ext)) { file = $newext(file, ext); }
-    return $path($tmp(), file);
+    return $path(__tmpDirectory(), file);
 }
 
-export function $uniquefile(src?: Nullable<string>, ext: Nullable<string> = undefined, internalImplementation: boolean = false): string {
+export function $uniquefile(src?: Nullable<string>, ext: Nullable<string> = undefined, internalImplementation: Nullable<boolean> = false): string {
     const rand = $uuid();
     ext = $ftrim(ext);
     if (!$strlen(src)) { return $newext(rand, ext, internalImplementation); }
@@ -235,13 +250,13 @@ export function $uniquefile(src?: Nullable<string>, ext: Nullable<string> = unde
     return $newext(`${$withoutext(src, internalImplementation)}-${rand}`, finalExt, internalImplementation);
 }
 
-export function $isabsolutepath(src?: Nullable<string>, internalImplementation: boolean = false): boolean {
+export function $isabsolutepath(src?: Nullable<string>, internalImplementation: Nullable<boolean> = false): boolean {
     if (!$strlen(src)) { return false ; }
     return internalImplementation || $inbrowser() ? src!.startsWith('/') : isAbsolute(src!) ;
 }
 export { $isabsolutepath as $isabsolute }
 
-export function $normalizepath(src?: Nullable<string>, internalImplementation: boolean = false): string {
+export function $normalizepath(src?: Nullable<string>, internalImplementation: Nullable<boolean> = false): string {
     if (!$strlen(src)) { return '.'; }
     if (internalImplementation || $inbrowser()) {
         const p = _internalPath(src!) ;
@@ -292,7 +307,7 @@ export function $path(first: string | boolean, ...paths: string[]): string {
     return $inbrowser() ? _internalPath(first, ...paths) : join(first, ...paths) ;
 }
 
-export function $ext(s: Nullable<string>, internalImplementation: boolean = false): string {
+export function $ext(s: Nullable<string>, internalImplementation: Nullable<boolean> = false): string {
     if ($strlen(s)) {
         if (internalImplementation || $inbrowser()) {
             const slash = s!.lastIndexOf('/');
@@ -308,27 +323,29 @@ export function $ext(s: Nullable<string>, internalImplementation: boolean = fals
 }
 
 export function $extset(extensions:Nullable<string|string[]>, transform:(s:string) => string = s => s.toLowerCase()):Set<string> {
-    return $arrayset($strings(extensions), (e) => { 
-        e = $ftrim(e) ; 
+    const ret = new Set<string>() ;
+    for (let e of $strings(extensions)) {
+        e = $ftrim(e) ;
         if (e.startsWith('.')) { e = e.slice(1) ; }
         if (e.length > 0) { e = transform(e) ; }
-        return e.length > 0 ? e : null ; 
-    }) ;
+        if (e.length > 0) { ret.add(e) ; }
+    }
+    return ret ;
 }
 
-export function $withoutext(s: Nullable<string>, internalImplementation?: boolean): string {
+export function $withoutext(s: Nullable<string>, internalImplementation?: Nullable<boolean>): string {
     if (!$strlen(s)) { return ''; }
     const e = $ext(s, internalImplementation);
     s = e.length ? s!.slice(0, s!.length - e.length) : s!;
     return s.length && s.endsWith('.') ? s.slice(0, - 1) : s;
 }
 
-export function $newext(s: Nullable<string>, e: Nullable<string> = undefined, internalImplementation?: boolean): string {
+export function $newext(s: Nullable<string>, e: Nullable<string> = undefined, internalImplementation?: Nullable<boolean>): string {
     let b = $withoutext(s, internalImplementation);
     return $strlen(e) ? `${b}.${e}` : b;
 }
 
-export function $dir(source: Nullable<string>, internalImplementation: boolean = false): string {
+export function $dir(source: Nullable<string>, internalImplementation: Nullable<boolean> = false): string {
     let len = $strlen(source);
     if (!len) { return '.'; }
     let s = source!;
@@ -355,10 +372,10 @@ export function $dir(source: Nullable<string>, internalImplementation: boolean =
     return start > 0 ? s.slice(0, start) : '.' ;
 }
 
-export function $safeFilename(s: Nullable<string>, posix:boolean = false, internalImplementation: boolean = false): string 
+export function $safeFilename(s: Nullable<string>, posix:Nullable<boolean> = false, internalImplementation: Nullable<boolean> = false): string 
 { return $asciifs($filename(s, internalImplementation), posix) ; }
 
-export function $filename(s: Nullable<string>, internalImplementation: boolean = false): string {
+export function $filename(s: Nullable<string>, internalImplementation: Nullable<boolean> = false): string {
     let len = $strlen(s);
     if (!len) { return ''; }
 
@@ -442,8 +459,8 @@ export function $readData(src: Nullable<string>): TSData | null {
 }
 
 export interface TSWriteBufferOptions extends BasicWriteOptions {
-    byteStart?: number,
-    byteEnd?: number
+    byteStart?: number | null ,
+    byteEnd?: number | null
 }
 /** @deprecated use TSWriteBufferOptions */
 export type $writeBufferOptions = TSWriteBufferOptions ;
@@ -458,9 +475,9 @@ export function $writeBuffer(src: Nullable<string>, buf: TSData | NodeJS.ArrayBu
 export function $fullWriteBuffer(src: Nullable<string>, buf: TSData | NodeJS.ArrayBufferView, opts?: Nullable<TSWriteBufferOptions>): [boolean, string | null] {
     TSError.assertNotInBrowser('$fullWriteBuffer');
     if (!$ok(opts)) { opts = {}; }
-    let start = $ok(opts.byteStart) ? opts.byteStart! : 0;
-    let end = $ok(opts.byteEnd) ? opts.byteEnd! : buf.byteLength;
-    const mode = $ok(opts.mode) ? opts.mode! : 0o666;
+    let start = $value(opts.byteStart, 0);
+    let end = $value(opts.byteEnd, buf.byteLength);
+    const mode = $value(opts.mode, 0o666);
 
     if (!$strlen(src) || !$isunsigned(start) || !$isunsigned(end) || !$isunsigned(mode)) {
         _writeFailure(opts, `$fullWriteBuffer(): bad parameters for '${src}' (path, byteStart, byteEnd or mode).`) ;
@@ -624,7 +641,7 @@ function _copyThenUnlink(src: string, dest: string, errors?: Nullable<string[]>)
     return true ;
 }
 
-export function $copyFile(src: Nullable<string>, dest: Nullable<string>, overwrite: boolean = false): boolean {
+export function $copyFile(src: Nullable<string>, dest: Nullable<string>, overwrite: Nullable<boolean> = false): boolean {
     TSError.assertNotInBrowser('$copyFile');
     let done = false;
     if ($strlen(src) && $strlen(dest) && src !== dest && $isfile(src)) {
@@ -758,3 +775,6 @@ $declareMethods(String, {
     normalizePath(this:string):string { return $normalizepath(this) ; },
     safeFilename(this:string):string { return $safeFilename(this) ; },
 }) ;
+
+// TSData.fromFile(), writeToFile() and fullWriteToFile() use these functions (tsdata.ts does not import fs.ts at runtime)
+__registerTSDataFileFunctions({ readBuffer:$readBuffer, writeBuffer:$writeBuffer, fullWriteBuffer:$fullWriteBuffer }) ;

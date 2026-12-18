@@ -1,5 +1,5 @@
 
-import { $address, $array, $count, $defined, $dict, $email, $fusion, $hasproperties, $includesdict, $int, $intornull, $isdate, $isemail, $isipaddress, $isipv4, $isipv6, $isiterable, $iswhitespace, $isurl, $isuuid, $jsonobj, $keys, $lengthin, $objectcount, $objectMap, $ok, $partial, $string, $strings, $toint, $totype, $tounsigned, $unsigned, $unsignedornull, $url, $UUID, TSStringOptions, $symbol2string } from "../src/commons";
+import { $address, $array, $count, $defined, $dict, $email, $fusion, $hasproperties, $includesdict, $int, $intornull, $isdate, $isemail, $isipaddress, $isipv4, $isipv6, $isiterable, $iswhitespace, $isurl, $isuuid, $jsonobj, $keys, $lengthin, $objectcount, $objectMap, $ok, $partial, $string, $strings, $toint, $totype, $tounsigned, $unsigned, $unsignedornull, $url, $UUID, TSStringOptions, $symbol2string, $version2number } from "../src/commons";
 import { TSDate } from "../src/tsdate";
 import { INT_MAX, INT_MIN, UINT_MAX, UUIDv1, UUIDv4 } from "../src/types";
 import { TSTest } from '../src/tstester';
@@ -146,6 +146,128 @@ TSTest.group("Commons — misc predicates & helpers", async (group) => {
         t.expect6($isipaddress(123 as any)).false() ;
         // $isipaddress() must always be equivalent to $isipv4() || $isipv6()
         [...IPV4_CASES, ...IPV6_CASES].forEach(([v], i) => t.expect($isipaddress(v), `ip-${i}`).is($isipv4(v) || $isipv6(v))) ;
+    }) ;
+
+    group.unary('$version2number()', async (t) => {
+        const V = $version2number ;
+        t.expect0(V("1.3.0")).is(100030000999) ;
+        t.expect1(V("v1.10.0-beta.2")).is(100100000202) ;
+        t.expect2(V("2.4")).is(200040000999) ;
+        t.expect3(V("3")).is(300000000999) ;
+        t.expect4(V("abc")).is(0) ;
+        t.expect5(V("")).is(0) ;
+        t.expect6(V(null)).is(0) ;
+        t.expect7(V(undefined)).is(0) ;
+        t.expect8(V("1.2.300")).gt(V("1.2.99")) ;
+        t.expect9(V("1.2.99")).gt(V("1.2.3")) ;
+        t.expectA(V("1.10.0")).gt(V("1.9.12")) ;
+        // pre-releases: alpha < beta < rc < final < next patch pre-release
+        t.expectB(V("1.2.0-alpha.3")).lt(V("1.2.0-beta")) ;
+        t.expectC(V("1.2.0-beta")).lt(V("1.2.0-rc.1")) ;
+        t.expectD(V("1.2.0-rc.1")).lt(V("1.2.0")) ;
+        t.expectE(V("1.2.0")).lt(V("1.2.1-dev")) ;
+        t.expectF(V("1.2.0-alpha.3")).is(100020000103) ;
+        t.expectG(V("1.2.0-beta")).is(100020000200) ;
+        t.expectH(V("1.2.0-rc.1")).is(100020000301) ;
+        t.expectI(V("1.2.1-dev")).is(100020001000) ;
+        t.expectJ(V("1.2.3beta2")).is(V("1.2.3-beta.2")) ;
+        t.expectK(V("1.2.3-B2")).is(V("1.2.3-beta.2")) ;
+        t.expectL(V("1.2.3-a")).is(V("1.2.3-alpha.0")) ;
+        t.expectM(V("1.2.3-snapshot.7")).is(100020003007) ;
+        // not anchored: the first version found is used
+        t.expectN(V("Build 1.3.4")).is(100030004999) ;
+        // a build metadata or a following text is not a pre-release
+        t.expectO(V("1.2.3+build.45")).is(100020003999) ;
+        t.expectP(V("1.2.3 (build 45)")).is(100020003999) ;
+        // limits
+        t.expectQ(V("10000.0.0")).is(0) ;
+        t.expectR(V("1.10000")).is(0) ;
+        t.expectS(V("1.2.10000")).is(0) ;
+        t.expectT(V("1.2.3-beta.100")).is(0) ;
+        t.expectU(V("1.2.3-beta.99")).is(100020003299) ;
+        t.expectV(V("9999.9999.9999")).is(999999999999999) ;
+        t.expectW(V("9999.9999.9999") <= Number.MAX_SAFE_INTEGER).true() ;
+    }) ;
+
+    group.unary('$version2number() bounds, tags, short forms and builds', async (t) => {
+        const V = $version2number ;
+        const N = (major:number, minor:number, patch:number, pre:number) => ((major * 10000 + minor) * 10000 + patch) * 1000 + pre ;
+        // bounds
+        t.expect(V("9999.0.0"), 'bnd-1').is(N(9999, 0, 0, 999)) ;
+        t.expect(V("10000.0.0"), 'bnd-2').is(0) ;
+        t.expect(V("1.9999"), 'bnd-3').is(N(1, 9999, 0, 999)) ;
+        t.expect(V("1.10000"), 'bnd-4').is(0) ;
+        t.expect(V("1.2.9999"), 'bnd-5').is(N(1, 2, 9999, 999)) ;
+        t.expect(V("1.2.10000"), 'bnd-6').is(0) ;
+        t.expect(V("1.2.3-rc.99"), 'bnd-7').is(N(1, 2, 3, 399)) ;
+        t.expect(V("1.2.3-rc.100"), 'bnd-8').is(0) ;
+        t.expect(V("1.2.3 beta 100"), 'bnd-9').is(0) ;
+        t.expect(V("9999.9999.9999") <= Number.MAX_SAFE_INTEGER, 'bnd-10').true() ;
+        // case and separators
+        const beta2 = N(1, 2, 3, 202) ;
+        for (let s of ["1.2.3-BETA.2", "1.2.3-Beta.2", "1.2.3-beta2", "1.2.3.beta.2", "1.2.3beta-2", "1.2.3 beta 2", "1.2.3   beta   2", "1.2.3 Beta.2", "1.2.3 BETA-2", "1.2.3 beta2"]) {
+            t.expect(V(s), `sep '${s}'`).is(beta2) ;
+        }
+        t.expect(V("1.2.3-RC.1"), 'case-1').is(N(1, 2, 3, 301)) ;
+        t.expect(V("1.2.3 RC1"), 'case-2').is(N(1, 2, 3, 301)) ;
+        t.expect(V("1.2.3 rc"), 'case-3').is(N(1, 2, 3, 300)) ;
+        t.expect(V("1.2.3 Alpha"), 'case-4').is(N(1, 2, 3, 100)) ;
+        // short forms: attached or after '-' or '.', never after a space
+        t.expect(V("1.2.3a1"), 'short-1').is(N(1, 2, 3, 101)) ;
+        t.expect(V("1.2.3-a.1"), 'short-2').is(N(1, 2, 3, 101)) ;
+        t.expect(V("1.2.3.b2"), 'short-3').is(N(1, 2, 3, 202)) ;
+        t.expect(V("1.2.3-B"), 'short-4').is(N(1, 2, 3, 200)) ;
+        t.expect(V("1.2.3 a 1"), 'short-5').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3 b2"), 'short-6').is(N(1, 2, 3, 999)) ;
+        // unknown words: a pre-release when attached, ignored after a space
+        t.expect(V("1.2.3-dev.4"), 'word-1').is(N(1, 2, 3, 4)) ;
+        t.expect(V("1.2.3 dev 4"), 'word-2').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3 betamax"), 'word-3').is(N(1, 2, 3, 999)) ;
+        // builds are ignored by $version2number(), and 'build' is never a short beta tag
+        t.expect(V("1.2.3 build 45"), 'build-1').is(V("1.2.3")) ;
+        t.expect(V("1.2.3build45"), 'build-2').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3b45"), 'build-3').is(N(1, 2, 3, 245)) ;
+        t.expect(V("1.2.3 build45"), 'build-4').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3-build.45"), 'build-5').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3 (BUILD 45)"), 'build-6').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3+abc"), 'build-7').is(N(1, 2, 3, 999)) ;
+        t.expect(V("1.2.3-rc.1+7"), 'build-8').is(N(1, 2, 3, 301)) ;
+        t.expect(V("1.2.3 beta 2 (build 45)"), 'build-9').is(beta2) ;
+        t.expect(V("2.4 build 3"), 'build-10').is(N(2, 4, 0, 999)) ;
+        t.expect(V("3+1"), 'build-11').is(N(3, 0, 0, 999)) ;
+        // text around the version
+        t.expect(V("Build 1.3.4"), 'text-1').is(N(1, 3, 4, 999)) ;
+        t.expect(V("version v2.0.0-beta"), 'text-2').is(N(2, 0, 0, 200)) ;
+        t.expect(V("1.2.3 (stable)"), 'text-3').is(N(1, 2, 3, 999)) ;
+        t.expect(V("V1.2.3"), 'text-4').is(V("1.2.3")) ;
+        // invalid versions
+        for (let s of [null, undefined, '', '   ', 'abc', 'v']) {
+            t.expect(V(s), `invalid '${s}'`).is(0) ;
+        }
+        // not anchored: '.1.2' contains the version 1.2
+        t.expect(V(".1.2"), 'anchor-1').is(N(1, 2, 0, 999)) ;
+    }) ;
+
+    group.unary('$version2number() has no catastrophic backtracking', async (t) => {
+        const n = 50_000 ;
+        const inputs = [
+            '1.2.3' + ' '.repeat(n) + 'x',
+            '1.2.3' + ' '.repeat(n) + '(x',
+            '1.2.3' + ' '.repeat(n) + '(' + ' '.repeat(n) + 'build' + ' '.repeat(n) + 'x',
+            '1.2.3+' + ' '.repeat(n) + 'x',
+            '1.2.3+build' + ' '.repeat(n) + 'x',
+            '1.2.3' + ' '.repeat(n) + 'beta' + ' '.repeat(n) + 'x',
+            '1.2.3' + 'build'.repeat(n / 5),
+            '1.2.3' + '('.repeat(n),
+            '1.2.3' + '+'.repeat(n),
+        ] ;
+        inputs.forEach((s, i) => {
+            const start = performance.now() ;
+            // 'beta' after spaces is a beta, 'buildbuild...' is an unknown attached tag, everything else is ignored
+            const pre = i === 5 ? 200 : (i === 6 ? 0 : 999) ;
+            t.expect($version2number(s), `redos-${i}`).is($version2number('1.2.3') - 999 + pre) ;
+            t.expect(performance.now() - start, `redos-time-${i}`).lt(50) ;
+        }) ;
     }) ;
 
     group.unary('IP address validation has no catastrophic backtracking', async (t) => {

@@ -1,12 +1,16 @@
+import { Ascending, Descending, Nullable, Same, TSDictionary } from "./types";
+
+// core imports
 import { $isarray, $issafekey, $isstring, $ok } from "./core";
+import { TSError } from "./tserrors";
+import { $declareMethods } from "./object";
+
+// other foundation imports
 import { TSRange } from "./tsrange";
 import { TSRangeSet } from "./tsrangeset";
 import { TSInterval } from "./tsinterval";
-import { Ascending, Descending, Nullable, Same, TSDictionary } from "./types";
 import { $compare, $equal } from "./compare";
 import { $iscollection, TSCollection } from "./tsobject";
-import { TSError } from "./tserrors";
-import { $declareMethods } from "./object";
 
 
 export type QualifierOperator  =  'AND' | 'OR' | 'NOT' | 'EQ' | 'NEQ' | 'LT' | 'LTE' | 'GT' | 'GTE' | 'LIKE' | 'IN' | 'NIN' | 'OK' | 'KO' ;
@@ -153,9 +157,9 @@ export class TSQualifier<T> {
     }
 
 	/** @deprecated use INRANGE(key, value1, value2): INCLUDED() uses closed intervals (or open ones if strict), unlike TSRange */
-	public static INCLUDED<T>(key:KeyPath<T>, value1:QualifierOperand, value2:QualifierOperand, canUnspecify:boolean=false, strict:boolean=false):TSQualifier<T> {
+	public static INCLUDED<T>(key:KeyPath<T>, value1:QualifierOperand, value2:QualifierOperand, canUnspecify:Nullable<boolean>=false, strict:Nullable<boolean>=false):TSQualifier<T> {
 		// intersectionQualifiers() throws without any bound, so that target is never empty
-		const target = this.intersectionQualifiers<T>(value1, value2, key, key, strict, canUnspecify) ;
+		const target = this.intersectionQualifiers<T>(value1, value2, key, key, !!strict, !!canUnspecify) ;
 		return target.length === 1 ? target[0] : this.AND<T>(target) ;
 	}
 
@@ -163,8 +167,8 @@ export class TSQualifier<T> {
      * @deprecated use CONTINUOUS() (same conditions as INTERSECTS() without strict) or OVERLAPS()
      * (same conditions as INTERSECTS() with strict), whose names give their TSRange meaning
      */
-    public static INTERSECTS<T>(key1:KeyPath<T>, key2:KeyPath<T>, value1:QualifierOperand, value2:QualifierOperand, canUnspecify:boolean=false, strict:boolean=false):TSQualifier<T> {
-		let quals = this.intersectionQualifiers<T>(value1, value2, key1, key2, strict, canUnspecify) ;
+    public static INTERSECTS<T>(key1:KeyPath<T>, key2:KeyPath<T>, value1:QualifierOperand, value2:QualifierOperand, canUnspecify:Nullable<boolean>=false, strict:Nullable<boolean>=false):TSQualifier<T> {
+		let quals = this.intersectionQualifiers<T>(value1, value2, key1, key2, !!strict, !!canUnspecify) ;
 		return quals.length === 1 ? quals[0] : this.AND(quals) ;
 	}
 
@@ -185,8 +189,8 @@ export class TSQualifier<T> {
     // the [startKey, endKey[ interval of the value is continuous with the given interval, like TSRange.continuousWith():
     // they intersect or touch, or one of them is empty and inside the other one, ie. their intersection is not a bad range.
     // Exact, empty intervals included. With canUnspecify, a null start or end value is infinite
-    public static CONTINUOUS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, interval:QualifierInterval, canUnspecify?:boolean):TSQualifier<T> ;
-    public static CONTINUOUS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, start:Nullable<QualifierOperand>, end:Nullable<QualifierOperand>, canUnspecify?:boolean):TSQualifier<T> ;
+    public static CONTINUOUS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, interval:QualifierInterval, canUnspecify?:Nullable<boolean>):TSQualifier<T> ;
+    public static CONTINUOUS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, start:Nullable<QualifierOperand>, end:Nullable<QualifierOperand>, canUnspecify?:Nullable<boolean>):TSQualifier<T> ;
     public static CONTINUOUS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, a:any, b?:any, c?:any):TSQualifier<T> {
         const [bounds, canUnspecify] = _qualifierBoundsAndOption('CONTINUOUS', a, b, c) ;
         return this._boundsQualifier<T>('CONTINUOUS', bounds, ([start, end]) => [
@@ -199,8 +203,8 @@ export class TSQualifier<T> {
     // WARNING: a value with an empty interval (startKey = endKey) strictly inside the given interval is matched
     // (TSRange.intersects() is false for an empty range): excluding it would need to compare startKey and endKey.
     // With canUnspecify, a null start or end value is infinite
-    public static OVERLAPS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, interval:QualifierInterval, canUnspecify?:boolean):TSQualifier<T> ;
-    public static OVERLAPS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, start:Nullable<QualifierOperand>, end:Nullable<QualifierOperand>, canUnspecify?:boolean):TSQualifier<T> ;
+    public static OVERLAPS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, interval:QualifierInterval, canUnspecify?:Nullable<boolean>):TSQualifier<T> ;
+    public static OVERLAPS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, start:Nullable<QualifierOperand>, end:Nullable<QualifierOperand>, canUnspecify?:Nullable<boolean>):TSQualifier<T> ;
     public static OVERLAPS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, a:any, b?:any, c?:any):TSQualifier<T> {
         const [bounds, canUnspecify] = _qualifierBoundsAndOption('OVERLAPS', a, b, c) ;
         return this._boundsQualifier<T>('OVERLAPS', bounds, ([start, end]) => _isEmptyBounds(start, end) ? 
@@ -213,8 +217,8 @@ export class TSQualifier<T> {
     // the [startKey, endKey[ interval of the value contains the given interval, like TSRange.contains(): an empty
     // interval is contained if its location is. A range set is contained if the smallest range containing it is.
     // An infinite bound of the given interval needs canUnspecify (a null start or end value is then infinite)
-    public static CONTAINS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, interval:QualifierInterval, canUnspecify?:boolean):TSQualifier<T> ;
-    public static CONTAINS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, start:Nullable<QualifierOperand>, end:Nullable<QualifierOperand>, canUnspecify?:boolean):TSQualifier<T> ;
+    public static CONTAINS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, interval:QualifierInterval, canUnspecify?:Nullable<boolean>):TSQualifier<T> ;
+    public static CONTAINS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, start:Nullable<QualifierOperand>, end:Nullable<QualifierOperand>, canUnspecify?:Nullable<boolean>):TSQualifier<T> ;
     public static CONTAINS<T>(startKey:KeyPath<T>, endKey:KeyPath<T>, a:any, b?:any, c?:any):TSQualifier<T> {
         const [bounds, canUnspecify] = _qualifierBoundsAndOption('CONTAINS', a, b, c, true) ;
         return this._boundsQualifier<T>('CONTAINS', bounds, ([start, end]) => {
@@ -346,12 +350,12 @@ export class TSQualifier<T> {
     }
 
     /** @deprecated use inRange(key, value1, value2) */
-    public included(key:KeyPath<T>, value1:any, value2:any, canUnspecify:boolean=false, strict:boolean=false):this {
+    public included(key:KeyPath<T>, value1:any, value2:any, canUnspecify?:Nullable<boolean>, strict?:Nullable<boolean>):this {
         return this._add('included', (this.constructor as any).INCLUDED(key as any, value1, value2, canUnspecify, strict)) ;
     }
 
     /** @deprecated use continuous() or overlaps() */
-    public intersects(key1:KeyPath<T>, key2:KeyPath<T>, value1:any, value2:any, canUnspecify:boolean=false, strict:boolean=false):this {
+    public intersects(key1:KeyPath<T>, key2:KeyPath<T>, value1:any, value2:any, canUnspecify?:Nullable<boolean>, strict?:Nullable<boolean>):this {
         return this._add('intersects', (this.constructor as any).INTERSECTS(key1 as any, key2 as any, value1, value2, canUnspecify, strict)) ;
     }
 
@@ -454,7 +458,7 @@ function _hasValue(value:any, keyPath:string[]):boolean { return _valuesForKeyPa
 type QualifierBounds = [any, any] ;
 
 // the bounds of an interval argument or of start and end arguments (n is the number of interval arguments)
-function _qualifierBounds(fn:string, a:any, b:any, n:number, hullOfSets:boolean = false):QualifierBounds[] {
+function _qualifierBounds(fn:string, a:any, b:any, n:number, hullOfSets:Nullable<boolean> = false):QualifierBounds[] {
     if (n >= 2) { return [_startEndBounds(fn, a, b)] ; }
     if (a instanceof TSRangeSet) {
         if (!a.hasSignificantRange) { return [] ; }
@@ -484,7 +488,7 @@ function _intervalBounds(fn:string, a:any):QualifierBounds {
 }
 
 // the bounds and the canUnspecify option of an interval and option, or start, end and option arguments
-function _qualifierBoundsAndOption(fn:string, a:any, b:any, c:any, hullOfSets:boolean = false):[QualifierBounds[], boolean] {
+function _qualifierBoundsAndOption(fn:string, a:any, b:any, c:any, hullOfSets:Nullable<boolean> = false):[QualifierBounds[], boolean] {
     const isInterval = a instanceof TSRange || a instanceof TSInterval || a instanceof TSRangeSet || $isarray(a) ;
     return isInterval ? [_qualifierBounds(fn, a, undefined, 1, hullOfSets), !!b] : [_qualifierBounds(fn, a, b, 2), !!c] ;
 }

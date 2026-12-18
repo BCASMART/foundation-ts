@@ -1,6 +1,8 @@
+import { Nullable } from "./types" ;
+
+// core imports
 import { $isint } from "./core" ;
 import { TSError } from "./tserrors" ;
-import { Nullable } from "./types" ;
 
 /**
  * A small YAML 1.2 serializer (block style) for the JSON data model.

@@ -60,6 +60,18 @@ function _unbuildableDay(ts:number):string[] {
     catch { return [`${day} refused`] ; }
 }
 
+// each compiled module is loaded alone in a fresh node process (index.js would install all the prototype
+// extensions). The script can load another compiled module with src('name'). The result of the script is
+// written after the last '@@' of its output
+function _moduleAlone(module:string, code:string):[any, string] {
+    const dir = join(__dirname, '../src') ;
+    const script = `const src = (n) => require(${JSON.stringify(dir)} + '/' + n) ; const m = src(${JSON.stringify(module)}) ;
+                    (async () => { ${code} })().then(r => process.stdout.write('@@' + JSON.stringify(r))) ;` ;
+    const out = execFileSync(process.execPath, ['--no-warnings', '-e', script], { encoding:'utf8' }) ;
+    const i = out.lastIndexOf('@@') ;
+    return [JSON.parse(out.slice(i + 2)), out.slice(0, i)] ; // don't replace this by $jsonparse(). Data comes from a script written by the test itself
+}
+
 export const edgeGroups = [
     TSTest.group("Edge cases — TSDate calendar and tsdatecomp", async (group) => {
         group.unary("ISO weeks around January 1st", async (t) => {
@@ -667,15 +679,7 @@ export const edgeGroups = [
         }) ;
         group.unary("modules imported alone do not need the prototype extensions of the other modules (1.8.15)", async (t) => {
             if ($inbrowser()) { return ; }
-            // each compiled module is loaded alone in a fresh node process (index.js would install all the prototype
-            // extensions). The result of the script is written after the last '@@' of its output
-            const alone = (module:string, code:string):[any, string] => {
-                const script = `const m = require(${JSON.stringify(join(__dirname, '../src', module))}) ;
-                                (async () => { ${code} })().then(r => process.stdout.write('@@' + JSON.stringify(r))) ;` ;
-                const out = execFileSync(process.execPath, ['--no-warnings', '-e', script], { encoding:'utf8' }) ;
-                const i = out.lastIndexOf('@@') ;
-                return [JSON.parse(out.slice(i + 2)), out.slice(0, i)] ; // don't replace this by $jsonparse(). Data comes from a script written by the test itself
-            } ;
+            const alone = _moduleAlone ;
             const envSource = 'A=caf\\u00e9\nexport B="${A}!"' ;
             t.expect0(alone('env', `return m.$env(${JSON.stringify(envSource)}) ;`)[0]).is({ A:'café', B:'café!' }) ;
             const [uuids] = alone('crypto', 'return [m.$slowuuid(), m.$slowuuid(true)] ;') ;
@@ -692,6 +696,46 @@ export const edgeGroups = [
                 .is(['<Buffer AB 01>', 'ArrayBuffer { [Uint8Contents]: <ab 01>, [byteLength]: 2 }', 'AB01', 'ab01']) ;
             t.expectA(alone('compare', 'const p = () => new Map([[1, "a"]]), q = () => new Set([1, 2]) ; return [m.$equal(p(), p()), m.$compare(p(), p()), m.$equal(q(), q()), m.$compare(q(), q())] ;')[0]).is([true, 0, true, 0]) ;
             t.expectB(alone('tsfusion', 'return m.TSFusionTemplate.fromString("{{set.length}}/{{map.keysArray}}/{{set#:[{{_index}}:{{self}}]}}/{{map#:{{_index}}:{{key}}={{value}};}}").fusionWithDataContext({ set:new Set([1, 2, 3]), map:new Map([["a", 1], ["b", 2]]) }, {}) ;')[0]).is('3/a,b/[0:1][1:2][2:3]/0:a=1;1:b=2;') ;
+            t.expectC([alone('tsgeometry', 'return [m.$comformsToPoint({ x:1, y:2 }), m.$conformsToSize({ w:1 }), m.TSCompareSizes({ w:2, h:3 }, { w:1, h:6 })] ;')[0], alone('tsurl', 'return [m.TSURL.url("http://192.168.0.1:8080/a").hostname, m.TSURL.url("http://[::1]/").host, m.TSURL.url("http://999.1.1.1/")] ;')[0]]).is([[true, false, 0], ['192.168.0.1', '[::1]', null]]) ;
+            t.expectD(alone('envcore', `return m.__parsenv(${JSON.stringify(envSource)}, {}, undefined) ;`)[0]).is({ A:'café', B:'café!' }) ;
+            t.expectE(alone('tsrange', 'return [new m.TSRange(1, 3).compare(new m.TSRange(10, 3)), new m.TSRange(10, 3).compare(new m.TSRange(1, 3))] ;')[0]).is([Ascending, Descending]) ;
+            t.expectF(alone('fs', 'const p = m.$temporarypath("log") ; return [Array.from(m.$extset([" .JSON", ".", "x", "X", "json"])), p.startsWith(require("os").tmpdir()), m.$ext(p)] ;')[0]).is([['json', 'x'], true, 'log']) ;
+            t.expectG(alone('datecore', 'return [m.__jsDateTimestamp(new Date(2001, 0, 1, 0, 0, 1, 500)), m.__jsDateTimestamp(new Date(Number.NaN)), m.__isInvalidJsDate(new Date(Number.NaN)), "timestamp" in Date.prototype] ;')[0]).is([1, null, true, false]) ;
+        }) ;
+        group.unary("modules imported alone after the import cycles reduction (1.8.16)", async (t) => {
+            if ($inbrowser()) { return ; }
+            const alone = _moduleAlone ;
+            // compare.ts without date.ts (Date.prototype.isEqual() absent): the Dates are still compared by their time
+            t.expect0(alone('compare', `const { TSDate } = src('tsdate') ;
+                                        return [m.$equal(new Date(1000), new Date(1000)), m.$equal(new Date(1000), new Date(2000)),
+                                                m.$equal(new Date(2001, 0, 1), new TSDate(2001, 1, 1)), m.$equal(new TSDate(2001, 1, 1), new Date(2001, 0, 1)),
+                                                'isEqual' in Date.prototype] ;`)[0]).is([true, false, true, true, false]) ;
+            // tsdata.ts without fs.ts: the file methods throw an explicit TSError
+            t.expect1(alone('tsdata', `const r = [] ;
+                                       for (const f of [() => m.TSData.fromFile('x'), () => m.TSData.fromString('A').writeToFile('x'), () => m.TSData.fromString('A').fullWriteToFile('x')]) {
+                                           try { f() ; r.push('') ; } catch (e) { r.push(e.constructor.name + ': ' + e.message) ; }
+                                       }
+                                       return r ;`)[0]).is([
+                'TSError: TSData.fromFile(): the fs module is not loaded',
+                'TSError: TSData.writeToFile(): the fs module is not loaded',
+                'TSError: TSData.fullWriteToFile(): the fs module is not loaded'
+            ]) ;
+            // fs.ts, then tsdata.ts: fs registers its functions, the file methods work
+            t.expect2(alone('fs', `const { TSData } = src('tsdata') ;
+                                   const p = require('path').join(require('os').tmpdir(), 'foundation-ts-alone-' + process.pid + '.bin') ;
+                                   const d = TSData.fromString('h\u00e9llo') ;
+                                   const written = d.writeToFile(p), read = TSData.fromFile(p) ;
+                                   require('fs').unlinkSync(p) ;
+                                   return [written, read !== null && read.isEqual(d)] ;`)[0]).is([true, true]) ;
+            // strings.ts alone still declares all its String methods
+            t.expect3(alone('strings', `const s = '2024-01-02' ;
+                                        return [s.isDate(), s.toTSDate()?.toIsoString(), '+33 1 23 45 67 89'.toPhoneNumber('FR')?.toString(),
+                                                'https://a.b/'.isUrl(), 'Caf\u00e9'.ascii(), typeof s.toDate] ;`)[0])
+                .is([true, '2024-01-02T00:00:00', '+33 123456789', true, 'Cafe', 'function']) ;
+            // the *core leaf modules work alone
+            t.expect4(alone('stringcore', `return [m.$ascii('\u00c9lan'), m.$normspaces(' a  b ')] ;`)[0]).is(['Elan', 'a b']) ;
+            t.expect5(alone('numbercore', `return [m.$toint('12'), m.$toint('x', 5), m.$unsigned('-3', 7)] ;`)[0]).is([12, 5, 7]) ;
+            t.expect6(alone('bytescore', `return Array.from(m.$decodeBase64('SGVsbG8=')) ;`)[0]).is([72, 101, 108, 108, 111]) ;
         }) ;
     }),
 ] ;

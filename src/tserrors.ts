@@ -1,6 +1,10 @@
-import { $ftrim, $inbrowser, $isint, $isunsigned, $ok, $strlen } from "./core";
-import type { TSLeafInspect } from "./tsobject";
 import { Nullable, Resp, TSDictionary } from "./types";
+
+// core imports
+import { $ftrim, $inbrowser, $isint, $isunsigned, $ok, $strlen } from "./core";
+
+// other foundation type imports
+import type { TSLeafInspect } from "./tsobject";
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 

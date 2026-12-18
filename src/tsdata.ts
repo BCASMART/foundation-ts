@@ -1,14 +1,18 @@
-import { $lse, $tounsigned } from "./commons";
-import { $capacityForCount, $isarray, $isnumber, $isstring, $isunsigned, $ok } from "./core";
-import { __hex2, __isNewLine, __isStrictWhiteSpace, __isWhiteSpace } from "./string_tables";
-import { $crc16, $crc32, $hash, TSHashOptions, $slowhash, HashMethod } from "./crypto";
-import { $arrayBufferFromBytes, $dataAspect, $bufferFromArrayBuffer, $uint8ArrayFromBytes, $encodeBase64, $arrayFromBytes, $uint8ArrayFromDataLike, $dataXOR, $encodeBytesToHexa, $encodeBase64URL, $bufferFromHexaString, __decodeBase64OrNull, __bufferFromBytes, __uint8ArrayFromBytes } from "./data";
-import { __bytesView, __checkedByte } from "./bytescheck";
-import { $fullWriteBuffer, $readBuffer, $writeBuffer, TSWriteBufferOptions } from "./fs";
-import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
-import { TSError } from "./tserrors";
-import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 import { __tsdataBytes, Ascending, Bytes, Comparison, Descending, Nullable, Same, TSDataLike, TSEndianness, uint, uint16, uint32, uint8, UINT8_MAX } from "./types" ;
+
+// core imports
+import { $lse, $tounsigned } from "./numbercore";
+import { $capacityForCount, $isarray, $isnumber, $isunsigned, $ok } from "./core";
+import { __hex2, __isNewLine, __isStrictWhiteSpace, __isWhiteSpace } from "./string_tables";
+import { $bufferFromArrayBuffer, __bufferFromBytes, __bytesView, __checkedByte, __decodeBase64OrNull, __uint8ArrayFromBytes } from "./bytescore";
+import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $crc16, $crc32, $hash, TSHashOptions, $slowhash, HashMethod } from "./crypto";
+import { $arrayBufferFromBytes, $dataAspect, $uint8ArrayFromBytes, $encodeBase64, $arrayFromBytes, $dataXOR, $encodeBytesToHexa, $encodeBase64URL, $bufferFromHexaString, __uint8ArrayFromStringOrDataLike } from "./data";
+import type { $fullWriteBuffer, $readBuffer, $writeBuffer, TSWriteBufferOptions } from "./fs";
+import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
+import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 
 /**
  * TSData is a mutable buffer-like class. You cannot directly access the contained bytes in a TSData.
@@ -18,10 +22,27 @@ import { __tsdataBytes, Ascending, Bytes, Comparison, Descending, Nullable, Same
 
  const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 
+// The file functions of fs.ts, registered by fs.ts when it is loaded: tsdata.ts does not import fs.ts at
+// runtime (fs.ts imports tsdata.ts), so that TSData stays out of the fs <-> tsdata import cycle
+interface TSDataFileFunctions {
+    readBuffer:typeof $readBuffer ;
+    writeBuffer:typeof $writeBuffer ;
+    fullWriteBuffer:typeof $fullWriteBuffer ;
+}
+let __tsdataFileFunctions:TSDataFileFunctions | undefined = undefined ;
+
+/** @internal — called once by fs.ts with its file functions (see TSData.fromFile(), writeToFile() and fullWriteToFile()) */
+export function __registerTSDataFileFunctions(f:TSDataFileFunctions):void { __tsdataFileFunctions = f ; }
+
+function _fileFunctions(fn:string):TSDataFileFunctions {
+    if (__tsdataFileFunctions === undefined) { TSError.throw(`${fn}(): the fs module is not loaded`) ; }
+    return __tsdataFileFunctions ;
+}
+
 export interface TSDataOptions {
-    dontCopySourceBuffer?:boolean;
-    fillWithZeros?:boolean;
-    allocMethod?:(n:number) => Buffer;
+    dontCopySourceBuffer?:boolean | null;
+    fillWithZeros?:boolean | null;
+    allocMethod?:((n:number) => Buffer) | null ;
 } ;
 
 export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClone<TSData> {
@@ -86,7 +107,7 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
 
     public static fromFile(src:Nullable<string>):TSData|null {
         TSError.assertNotInBrowser('TSData.fromFile') ;
-        const b = $readBuffer(src) ;
+        const b = _fileFunctions('TSData.fromFile').readBuffer(src) ;
         return $ok(b) ? new TSData(b, { dontCopySourceBuffer:true }) : null ;
     }
 
@@ -143,11 +164,15 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         return this ;
     }
 
-    public appendBytes(source:Nullable<Bytes>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):this
-    { return $ok(source) ? this._splice('TSData.appendBytes()', this._len, 0, source, sourceStart, sourceEnd) : this ; }
+    public appendBytes(source:Nullable<Bytes>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):this {
+        if (_isWholeAppend(source, sourceStart, sourceEnd) && source.buffer !== this._buf.buffer) { return this._appendWholeBytes(source) ; }
+        return $ok(source) ? this._splice('TSData.appendBytes()', this._len, 0, source, sourceStart, sourceEnd) : this ;
+    }
 
-    public appendData(source:Nullable<TSDataLike>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):this
-    { return $ok(source) ? this._splice('TSData.appendData()', this._len, 0, source, sourceStart, sourceEnd) : this ; }
+    public appendData(source:Nullable<TSDataLike>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):this {
+        if (_isWholeAppend(source, sourceStart, sourceEnd) && source.buffer !== this._buf.buffer) { return this._appendWholeBytes(source) ; }
+        return $ok(source) ? this._splice('TSData.appendData()', this._len, 0, source, sourceStart, sourceEnd) : this ;
+    }
 
     public appendString(source:Nullable<string>, encoding?:Nullable<EncodingOrCharset>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>):this {
         const [,start,end,] = $lse(source, sourceStart, sourceEnd) ;
@@ -186,14 +211,14 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
 
     public getInt8(byteOffset:number = 0):number { return this._checkedDataView(byteOffset, 1).getInt8(byteOffset) ; }
     public getUint8(byteOffset:number = 0):number { return this._checkedDataView(byteOffset, 1).getUint8(byteOffset) ; }
-    public getInt16(byteOffset:number = 0, littleEndian?:boolean):number { return this._checkedDataView(byteOffset, 2).getInt16(byteOffset, littleEndian) ; }
-    public getUint16(byteOffset:number = 0, littleEndian?:boolean):number { return this._checkedDataView(byteOffset, 2).getUint16(byteOffset, littleEndian) ; }
-    public getInt32(byteOffset:number = 0, littleEndian?:boolean):number { return this._checkedDataView(byteOffset, 4).getInt32(byteOffset, littleEndian) ; }
-    public getUint32(byteOffset:number = 0, littleEndian?:boolean):number { return this._checkedDataView(byteOffset, 4).getUint32(byteOffset, littleEndian) ; }
-    public getFloat32(byteOffset:number = 0, littleEndian?:boolean):number { return this._checkedDataView(byteOffset, 4).getFloat32(byteOffset, littleEndian) ; }
-    public getFloat64(byteOffset:number = 0, littleEndian?:boolean):number { return this._checkedDataView(byteOffset, 8).getFloat64(byteOffset, littleEndian) ; }
-    public getBigInt64(byteOffset:number = 0, littleEndian?:boolean):bigint { return this._checkedDataView(byteOffset, 8).getBigInt64(byteOffset, littleEndian) ; }
-    public getBigUint64(byteOffset:number = 0, littleEndian?:boolean):bigint { return this._checkedDataView(byteOffset, 8).getBigUint64(byteOffset, littleEndian) ; }
+    public getInt16(byteOffset:number = 0, littleEndian?:Nullable<boolean>):number { return this._checkedDataView(byteOffset, 2).getInt16(byteOffset, !!littleEndian) ; }
+    public getUint16(byteOffset:number = 0, littleEndian?:Nullable<boolean>):number { return this._checkedDataView(byteOffset, 2).getUint16(byteOffset, !!littleEndian) ; }
+    public getInt32(byteOffset:number = 0, littleEndian?:Nullable<boolean>):number { return this._checkedDataView(byteOffset, 4).getInt32(byteOffset, !!littleEndian) ; }
+    public getUint32(byteOffset:number = 0, littleEndian?:Nullable<boolean>):number { return this._checkedDataView(byteOffset, 4).getUint32(byteOffset, !!littleEndian) ; }
+    public getFloat32(byteOffset:number = 0, littleEndian?:Nullable<boolean>):number { return this._checkedDataView(byteOffset, 4).getFloat32(byteOffset, !!littleEndian) ; }
+    public getFloat64(byteOffset:number = 0, littleEndian?:Nullable<boolean>):number { return this._checkedDataView(byteOffset, 8).getFloat64(byteOffset, !!littleEndian) ; }
+    public getBigInt64(byteOffset:number = 0, littleEndian?:Nullable<boolean>):bigint { return this._checkedDataView(byteOffset, 8).getBigInt64(byteOffset, !!littleEndian) ; }
+    public getBigUint64(byteOffset:number = 0, littleEndian?:Nullable<boolean>):bigint { return this._checkedDataView(byteOffset, 8).getBigUint64(byteOffset, !!littleEndian) ; }
 
     public setInt8(byteOffset:number, value:number) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 1) ; 
@@ -203,37 +228,37 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         byteOffset = this._mayGrowAtOffset(byteOffset, 1) ; 
         this._internalDataView.setUint8(byteOffset, value) ; 
     }
-    public setInt16(byteOffset:number, value:number, littleEndian?:boolean) {
+    public setInt16(byteOffset:number, value:number, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 2) ; 
-        this._internalDataView.setInt16(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setInt16(byteOffset, value, !!littleEndian) ; 
     }    
-    public setUint16(byteOffset:number, value:number, littleEndian?:boolean)  {
+    public setUint16(byteOffset:number, value:number, littleEndian?:Nullable<boolean>)  {
         byteOffset = this._mayGrowAtOffset(byteOffset, 2) ; 
-        this._internalDataView.setUint16(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setUint16(byteOffset, value, !!littleEndian) ; 
     }
-    public setInt32(byteOffset:number, value:number, littleEndian?:boolean) {
+    public setInt32(byteOffset:number, value:number, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 4) ; 
-        this._internalDataView.setInt32(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setInt32(byteOffset, value, !!littleEndian) ; 
     }
-    public setUint32(byteOffset:number, value:number, littleEndian?:boolean) {
+    public setUint32(byteOffset:number, value:number, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 4) ; 
-        this._internalDataView.setUint32(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setUint32(byteOffset, value, !!littleEndian) ; 
     }
-    public setFloat32(byteOffset:number, value:number, littleEndian?:boolean) {
+    public setFloat32(byteOffset:number, value:number, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 4) ; 
-        this._internalDataView.setFloat32(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setFloat32(byteOffset, value, !!littleEndian) ; 
     }
-    public setFloat64(byteOffset:number, value:number, littleEndian?:boolean) {
+    public setFloat64(byteOffset:number, value:number, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 8) ; 
-        this._internalDataView.setFloat64(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setFloat64(byteOffset, value, !!littleEndian) ; 
     }
-    public setBigInt64(byteOffset:number, value:bigint, littleEndian?:boolean) {
+    public setBigInt64(byteOffset:number, value:bigint, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 8) ; 
-        this._internalDataView.setBigInt64(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setBigInt64(byteOffset, value, !!littleEndian) ; 
     }
-    public setBigUint64(byteOffset:number, value:bigint, littleEndian?:boolean) {
+    public setBigUint64(byteOffset:number, value:bigint, littleEndian?:Nullable<boolean>) {
         byteOffset = this._mayGrowAtOffset(byteOffset, 8) ; 
-        this._internalDataView.setBigUint64(byteOffset, value, littleEndian) ; 
+        this._internalDataView.setBigUint64(byteOffset, value, !!littleEndian) ; 
     }
 
 
@@ -361,13 +386,13 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
     
     public writeToFile(path:string, opts?:TSWriteBufferOptions):boolean { 
         TSError.assertNotInBrowser('TSData.writeToFile') ;
-        return $writeBuffer(path, this, opts) ; 
+        return _fileFunctions('TSData.writeToFile').writeBuffer(path, this, opts) ; 
     }
 
     // second part of the return tupple may contains the path of the precedent version of the data
     public fullWriteToFile(path:string, opts:TSWriteBufferOptions):[boolean, string|null] { 
         TSError.assertNotInBrowser('TSData.fullWriteToFile') ;
-        return $fullWriteBuffer(path, this, opts) ; 
+        return _fileFunctions('TSData.fullWriteToFile').fullWriteBuffer(path, this, opts) ; 
     }
 
     public equals(otherBuffer: Uint8Array): boolean { return this._isEqualTo('TSData.equals()', otherBuffer) ; }
@@ -450,8 +475,8 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
     public toString(encoding?: Nullable<EncodingOrCharset>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>): string 
     { return $charset(encoding, TSCharset.binaryCharset())!.stringFromData(this, sourceStart, sourceEnd) ; }
     
-    public hexaString(toLowerCase?:boolean):string { return $encodeBytesToHexa(this.mutableBuffer, toLowerCase) ; }
-    public toHexa(toLowerCase?:boolean): string { return this.hexaString(toLowerCase) ; }
+    public hexaString(toLowerCase?:Nullable<boolean>):string { return $encodeBytesToHexa(this.mutableBuffer, toLowerCase) ; }
+    public toHexa(toLowerCase?:Nullable<boolean>): string { return this.hexaString(toLowerCase) ; }
 
 	public toJSON(): any { return this.mutableBuffer.toJSON() ; }
 
@@ -528,7 +553,11 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
             const bytes = __uint8ArrayFromBytes(fn, value) ;
             return this._len ? bytes : null ;
         }
-        return $ok(value) && this._len ? _dataValue(value!, encoding) : null ;
+        if ($ok(value) && this._len) {
+            if (typeof value === 'number') { return $isunsigned(value) ? value : null ; }
+            return __uint8ArrayFromStringOrDataLike(fn, value, encoding) ;
+        }
+        return null ;
     }
 
     private _splice(fn:string, targetStart:number, deleteCount:number, source?:Nullable<TSDataLike>, sourceStart?:Nullable<number>, sourceEnd?:Nullable<number>, paddingByte?:Nullable<number>):this {
@@ -606,6 +635,21 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
         return slen > 0 && i >= 0 && i + slen <= this._len && this._buf.compare(value, 0, slen, i, i + slen) === 0 ;
     }
 
+    // the fast path of appendBytes() and appendData() for their most frequent call: a whole Uint8Array (or
+    // Buffer) which does not share our memory. Same result as _splice(), without its tuples and conversions,
+    // and with a byte loop for the small sources (TypedArray.set() has a high fixed cost)
+    private _appendWholeBytes(source:Uint8Array):this {
+        const n = source.length ;
+        if (n > 0) {
+            this._willGrow(n) ;
+            const buf = this._buf ;
+            if (n <= 32) { for (let i = 0, o = this._len ; i < n ; i++, o++) { buf[o] = source[i] ; } }
+            else { buf.set(source, this._len) ; }
+            this._len += n ;
+        }
+        return this ;
+    }
+
     private _insideCopy(source:TSDataLike, start:number, end:number, targetStart:number) {
         if (start < end) {
             if (source instanceof ArrayBuffer) { $bufferFromArrayBuffer(source).copy(this._buf, targetStart, start, end) ;}
@@ -661,14 +705,11 @@ export class TSData implements Iterable<number>, TSObject, TSLeafInspect, TSClon
     }
 
 }
-export type TSDataConstructor = new (source?:Nullable<TSDataLike|number>, opts?:TSDataOptions) => TSData;
+// true for a whole Uint8Array (or Buffer) without start and end: see TSData._appendWholeBytes()
+function _isWholeAppend(source:any, start:Nullable<number>, end:Nullable<number>):source is Uint8Array
+{ return source instanceof Uint8Array && start === undefined && end === undefined ; }
 
-// a plain array is checked and converted before (see TSData._searched())
-function _dataValue(value:TSDataLike|number|string, encoding?:Nullable<EncodingOrCharset>):Uint8Array|number|null {
-    if (typeof value === 'number') { return $isunsigned(value) ? value : null ; }
-    if ($isstring(value)) { return $charset(encoding, TSCharset.binaryCharset()).uint8ArrayFromString(value) ; }
-    return $uint8ArrayFromDataLike(value) ;
-}
+export type TSDataConstructor = new (source?:Nullable<TSDataLike|number>, opts?:TSDataOptions) => TSData;
 
 // the Buffer of the browsers (feross/buffer) refuses a target which is not a Buffer in copy() (Node accepts an
 // Uint8Array): the bytes are set, as many as the target can hold, like Buffer.copy() does

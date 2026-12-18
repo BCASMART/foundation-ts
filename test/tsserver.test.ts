@@ -17,7 +17,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { parserStructureTestDefinition, parserStructureTestInterpretation, parserStructureTestValue } from "./tsparser.test";
 import { TSCase, TSObjectNode, TSParser } from "../src/tsparser";
-import { $jsonSchema, TSJSONSchemaOptions } from "../src/tsjsonschema";
+import { $jsonSchema, TSDefaultGenericProperties, TSJSONSchemaOptions } from "../src/tsjsonschema";
 import { $openAPIDocument } from "../src/tsopenapi";
 import { $yaml } from "../src/yaml";
 import { TSColor } from "../src/tscolor";
@@ -292,6 +292,10 @@ export const serverGroups = [
                 additionalProperties:false
             }) ;
             t.expect1(js({ _acceptsUncheckedItems:true, n:'int' })?.additionalProperties).true() ;
+            // the dropped items are accepted in input, but never present in output
+            t.expect(js({ _dropsUncheckedItems:true, n:'int' })?.additionalProperties, 'drop-js-0').true() ;
+            t.expect(js({ _dropsUncheckedItems:true, n:'int' }, { output:true })?.additionalProperties, 'drop-js-1').false() ;
+            t.expect(js({ _dropsUncheckedItems:true, _acceptsUncheckedItems:true, n:'int' }, { output:true })?.additionalProperties, 'drop-js-2').false() ;
             t.expect2(js({ _keysType:'uint16', _valueItemsType:'email' })).is({ 
                 type:'object', propertyNames:{ type:'string', pattern:'^[0-9]+$' }, additionalProperties:{ type:'string', format:'email' } 
             }) ;
@@ -341,6 +345,77 @@ export const serverGroups = [
             t.expectF($openAPIDocument(openAPITestDefinitions, info, { format:'yaml' })).is($yaml(plain)) ;
             t.expectG(() => $openAPIDocument(openAPITestDefinitions, info, { format:'xml' as any })).toThrow() ;
         }) ;
+
+        group.unary('factorization of the schemas in $defs', async (t) => {
+            const xy:any = { _type:'string', _enum:['x', 'y'] } ;
+            const node:TSObjectNode = { a:xy, b:{ ...xy, _default:'x' } } as any ;
+            t.expect0(js(node)).is({ 
+                type:'object', properties:{ a:{ $ref:'#/$defs/A' }, b:{ $ref:'#/$defs/A', default:'x' } }, additionalProperties:false,
+                $defs:{ A:{ type:'string', enum:['x', 'y'] } } 
+            }) ;
+            t.expect1(js(node, { refThreshold:3 })?.properties.b).is({ type:'string', enum:['x', 'y'], default:'x' }) ;
+            t.expect2(js(node, { refThreshold:1 })).is(js(node)) ; // 2 at least
+            // the built-in types are shared even once, a root schema never
+            t.expect3(js({ c:'country' }, { output:true })?.properties.c).is({ $ref:'#/$defs/TSCountry' }) ;
+            t.expect4(js({ c:'country' }, { output:true })?.$defs.TSCountry.description).is('an ISO 3166-1 alpha-2 country code') ;
+            t.expect5(js('country')?.$defs).undef() ;
+            // the sub-schemas of a shared schema are counted once, the same name for different schemas is numbered
+            const zt:any = { _type:'string', _enum:['z', 't'] } ;
+            t.expect6(Object.keys(js({ p:{ e:xy }, q:{ e:xy } })!.$defs)).is(['P']) ;
+            const numbered = js({ p:{ s:xy, n:'int' }, q:{ s:zt, n:'int' }, r:{ s:zt, m:'int' }, u:{ s:xy, m:'int' } })! ;
+            t.expect7([numbered.properties.p.properties.s, numbered.properties.q.properties.s]).is([{ $ref:'#/$defs/S' }, { $ref:'#/$defs/S2' }]) ;
+            t.expect8(Object.keys(numbered.$defs)).is(['S', 'S2']) ;
+            // named types are shared even once
+            t.expect9(js({ m:xy, l:['boolean'] }, { schemas:{ Mode:xy, Flags:['boolean'] } })?.properties).is({ m:{ $ref:'#/$defs/Mode' }, l:{ type:'array', items:{ type:'boolean' } } }) ; // a simple schema is never shared
+            // the items take the singular of the property name
+            const o = (k:string):any => ({ [k]:'int' }) ;
+            const plurals = js({ addresses:[o('a')], x1:[o('a')], statuses:[xy], x2:[xy], companies:[o('b')], x3:[o('b')], people:[o('c')], x4:[o('c')], data:[o('d')], x5:[o('d')] })! ;
+            t.expectC(Object.keys(plurals.$defs)).is(['Address', 'Company', 'DataItem', 'Person', 'Status']) ;
+            t.expectD(js({ c:'country', d:'country' })?.$defs.TSCountryInput.$ref).is('#/$defs/TSCountry') ; // the input description of a built-in type
+            t.expectA(js({ m:xy }, { schemas:{ 'bad name':xy } })).null() ;
+            t.expectB(js({ m:xy }, { schemas:{ Mode:{ a:'foo' } as any } })).null() ;
+        }) ;
+
+        group.unary('factorization of the schemas in the OpenAPI components', async (t) => {
+            const level:any = { _type:'int', _enum:{ low:1, high:2 } } ;
+            const address:TSObjectNode = { street:'string', city:'string' } ;
+            const body:TSObjectNode = { level:level, n:'int', addresses:[address] } ;
+            const company:TSObjectNode = { ...body, id:'uuid!' } ;
+            const entries:TSObjectNode = { entries:[{ account:'string!', debit:'number' }] } ;
+            const stats:TSObjectNode = { values:{ _keysType:'string', _valueItemsType:{ min:'number', max:'number' } } } ;
+            const definitions:TSDictionary<TSEndpointsDefinition> = {
+                '/v1/companies/{c:country}':{ 
+                    POST:{ controller:sameCallFunction, operationId:'createCompany', body:body, response:company },
+                    PUT:{ controller:sameCallFunction, body:body, response:company }
+                },
+                '/v1/companies':{ GET:{ controller:sameCallFunction, response:{ items:[{ level:level, n:'int' }] } } },
+                '/v1/search':{ GET:{ controller:sameCallFunction, response:{ hits:[{ level:level, n:'int' }] } } }, // hits is generic, so Company (first) wins
+                // a sub-collection of an instance path takes the singular of its name, a dictionary gives its name to its values
+                '/v1/ledgers/{id}':{ GET:{ controller:sameCallFunction, response:entries }, POST:{ controller:sameCallFunction, response:{ ...entries, total:'unsigned' } } },
+                '/v1/stats':{ GET:{ controller:sameCallFunction, response:stats }, POST:{ controller:sameCallFunction, response:{ ...stats, total:'unsigned' } } }
+            } ;
+            const doc = $openAPIDocument(definitions, { title:'x', version:'1' }, { schemas:{ Level:level } }) ;
+            const schemas = doc.components.schemas ;
+            t.expect0(Object.keys(schemas)).is(['Address', 'Company', 'CompanyInput', 'CompanySummary', 'Entry', 'Level', 'LevelInput', 'Stat', 'TSCountry', 'TSCountryInput', 'TSServerError']) ;
+            const c = doc.paths['/v1/companies/{c}'] ;
+            t.expect1(c.post.parameters[0].schema).is({ $ref:'#/components/schemas/TSCountryInput' }) ;
+            t.expect2([schemas.TSCountry.description, schemas.TSCountryInput]).is(['an ISO 3166-1 alpha-2 country code', { 
+                $ref:'#/components/schemas/TSCountry', description:'an ISO 3166-1 alpha-2 country code (case insensitive, ISO 3166-1 alpha-3 and numeric codes are also accepted)' 
+            }]) ;
+            t.expect3([c.post.requestBody.content['application/json'].schema, c.put.responses['200'].content['application/json'].schema]).is([{ $ref:'#/components/schemas/CompanyInput' }, { $ref:'#/components/schemas/Company' }]) ;
+            t.expect4([schemas.CompanyInput.properties.level, schemas.Company.properties.level, schemas.Company.properties.addresses.items]).is([
+                { $ref:'#/components/schemas/LevelInput' }, { $ref:'#/components/schemas/Level' }, { $ref:'#/components/schemas/Address' }
+            ]) ;
+            t.expect5([schemas.Level.enum, schemas.LevelInput.enum]).is([[1, 2], ['low', 'high', 1, 2]]) ;
+            t.expect6(doc.paths['/v1/companies'].get.responses['200'].content['application/json'].schema.properties.items.items).is({ $ref:'#/components/schemas/CompanySummary' }) ;
+            t.expect7(() => $openAPIDocument(definitions, { title:'x', version:'1' }, { schemas:{ TSServerError:level } })).toThrow() ;
+            // the generic properties can be replaced
+            const noValues = $openAPIDocument(definitions, { title:'x', version:'1' }, { genericProperties:TSDefaultGenericProperties.filter(p => p !== 'values') }) ;
+            t.expect9(noValues.paths['/v1/stats'].get.responses['200'].content['application/json'].schema.properties.values.additionalProperties).is({ $ref:'#/components/schemas/Value' }) ;
+            t.expect8(doc.paths['/v1/stats'].get.responses['200'].content['application/json'].schema.properties.values).is({ 
+                type:'object', propertyNames:{ type:'string' }, additionalProperties:{ $ref:'#/components/schemas/Stat' } 
+            }) ;
+        }) ;
     })
 ];
 
@@ -360,11 +435,14 @@ if (!$inbrowser()) {
                 t.expectD(await rawTextRequest(port, 'GET', '/openapi.yaml')).is([Resp.OK, $openAPIDocument(openAPITestDefinitions, info, { format:'yaml' }), 'application/yaml']) ;
             }
             finally { await TSServer.stop() ; }
-            t.expect6(await TSServer.start(openAPITestDefinitions, { port, openAPI:{ info, path:'/doc/api.json' }, log: { level:TSServerLogLevel.None } })).is(TSServerStartStatus.HTTP) ;
+            const openAPI = { info, path:'/doc/api.json', schemas:{ UserBody:{ name:'string!' } as TSObjectNode } } ;
+            t.expect6(await TSServer.start(openAPITestDefinitions, { port, openAPI, log: { level:TSServerLogLevel.None } })).is(TSServerStartStatus.HTTP) ;
             try {
                 t.expect7((await rawTextRequest(port, 'GET', '/doc/api.json'))[0]).is(Resp.OK) ;
                 t.expectE((await rawTextRequest(port, 'GET', '/doc/api.yaml'))[0]).is(Resp.OK) ;
                 t.expect8((await rawTextRequest(port, 'GET', '/openapi.json'))[0]).is(Resp.NotFound) ;
+                const put = $jsonparse((await rawTextRequest(port, 'GET', '/doc/api.json'))[1]).paths['/v{vers}/users/{id}'].put ;
+                t.expectF(put.requestBody.content['application/json'].schema).is({ $ref:'#/components/schemas/UserBody' }) ; // the factorization options
             }
             finally { await TSServer.stop() ; }
             // without the option, there is no document
@@ -1517,7 +1595,7 @@ if (!$inbrowser()) {
                 { 
                     port, rootPath:'/home', webSites:{ '/':$absolute('test/main') },
                     preflightController: async () => null as any,
-                    log: { level:TSServerLogLevel.Developer, logger, sensitiveHeaders:['authorization', 'cookie', 'set-cookie'] } 
+                    log: { level:TSServerLogLevel.Developer, logger, sensitiveHeaders:['authorization', 'cookie', ' Set-Cookie ', 'X-Api-Key', ''] } 
                 },
             ) ;
             t.expect0(st).is(TSServerStartStatus.HTTP) ;
@@ -1527,6 +1605,7 @@ if (!$inbrowser()) {
                     'authorization':'Bearer secret-token',
                     'cookie':'sid=secret-cookie',
                     'set-cookie':['a=secret-one', 'b=secret-two'] as any, // an array header value
+                    'x-api-key':'secret-key',                              // a custom header, declared in mixed case
                     'x-custom':'visible-value'
                 }) ;
                 t.expect1(s1).is(Resp.OK) ;
@@ -1536,7 +1615,7 @@ if (!$inbrowser()) {
                 const hl = $string(headersLogs[0]?.message) ;
                 t.expect4(headersLogs[0]?.type).is(TSServerLogType.Developer) ;
                 t.expect5(/secret/.test(hl)).false() ;                     // no sensitive value is logged...
-                t.expect6(hl.split('xxxx').length - 1).is(4) ;              // ...the 2 single values and the 2 array items are replaced
+                t.expect6(hl.split('xxxx').length - 1).is(5) ;              // ...the 3 single values and the 2 array items are replaced
                 t.expect7(hl.includes('visible-value')).true() ;            // other headers are kept
 
                 // a static resource is served and logged
@@ -1556,17 +1635,56 @@ if (!$inbrowser()) {
             t.expectF(logs[logs.length-1]).is({ type:TSServerLogType.Log, message:'server is exiting...' }) ;
         }) ;
 
+        group.unary('custom logger: end points developer messages come with their server, default sensitive headers', async (t) => {
+            const port = 8422 as uint16 ;
+            const logs:{ type:string, message:string, server?:TSServer, req?:any }[] = [] ;
+            const logger = async (type:TSServerLogType, message:string, server?:TSServer, req?:any) => { logs.push({ type, message, server, req }) ; } ;
+            const st = await TSServer.start(
+                { '/echo': { POST:{ controller:async (r:TSServerRequest, resp:TSServerResponse) => { resp.returnObject({ a:r.body.a }) ; }, body:{ a:'int!' } } } } as any,
+                { port, log: { level:TSServerLogLevel.Developer, logger } },   // no sensitiveHeaders option
+            ) ;
+            t.expect0(st).is(TSServerStartStatus.HTTP) ;
+            try {
+                const r = await new TSRequest(`http://localhost:${port}/`).req('echo', Verb.Post, RespType.Json, { a:5 }, { 'authorization':'Bearer secret-token', 'cookie':'sid=secret-cookie' }) ;
+                t.expect1(r.status).is(Resp.OK) ;
+                t.expect2(r.response).is({ a:5 }) ;
+                const server = logs.find(l => l.message.includes('request headers'))?.server ;
+                t.expect3(server).OK() ;
+                const hl = $string(logs.find(l => l.message.includes('request headers'))?.message) ;
+                t.expect4(/secret/.test(hl)).false() ;                      // authorization and cookie are masked by default
+                t.expect5(hl.split('xxxx').length - 1).is(2) ;
+                const ep = logs.filter(l => ['POST:/echo [', 'request body', 'final intepreted body', 'calling internal controller'].some(m => l.message.startsWith(m))) ;
+                t.expect6(ep.length).is(4) ;
+                t.expect7(ep.every(l => l.type === TSServerLogType.Developer && l.server === server && $ok(l.req))).true() ;
+                t.expect8(ep[0].message).is('POST:/echo [queryParser:false, bodyParser:true, responseParser:false]') ;
+            }
+            finally { await TSServer.stop() ; }
+
+            // without server, the developer messages of an end point are printed on the terminal
+            const lines:string[] = [] ;
+            const origLog = console.log ;
+            console.log = ((s:string) => { lines.push(s) ; }) as any ;
+            try {
+                const alone = new TSServerEndPoint('/alone', async () => {}) ;
+                await alone.execute({ url:{ pathname:'/alone' }, method:Verb.Get, parameters:{}, message:{}, query:{}, body:undefined } as any, {} as any, true) ;
+            }
+            finally { console.log = origLog ; }
+            t.expect9(lines.length).is(3) ;
+            t.expectA(lines[0].includes('GET:/alone')).true() ;
+        }) ;
+
         group.unary('a relative root path is ignored, a throwing logger gives an internal error', async (t) => {
             const port = 8416 as uint16 ;
             // the warning logger throws while sending the error response: the request still gets a response
             const logger = async (type:TSServerLogType, _message:string) => { if (type === TSServerLogType.Warning) { throw new Error('logger failure') ; } } ;
             const st = await TSServer.start(
                 { '/home': async (_r:TSServerRequest, resp:TSServerResponse) => { resp.returnObject({ home:true }) ; } } as any,
-                { port, rootPath:'home', log: { level:TSServerLogLevel.Infos, logger } },
+                { port, rootPath:'home', log: { level:TSServerLogLevel.Infos, logger, sensitiveHeaders:[] } },
             ) ;
             t.expect0(st).is(TSServerStartStatus.HTTP) ;
             try {
                 t.expect1((TSServer as any).__server.rootPath).is('') ;   // not absolute: not used
+                t.expect6((TSServer as any).__server._sensitiveHeaders).is([]) ; // [] masks nothing
                 const [s1, body1] = await rawTextRequest(port, 'GET', '/') ;
                 t.expect2(s1).is(Resp.InternalError) ;                    // instead of the forbidden root json response
                 t.expect3(body1).is('') ;

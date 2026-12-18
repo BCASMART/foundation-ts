@@ -41,6 +41,8 @@ export const yamlGroups = TSTest.group("$yaml() function", async (group) => {
             '"200": "No"\n"yes": "yes"\n"": ""\n" a": "a: b"\n"#x": "1e3"\n$ref: "#/components/schemas/X"\n' +
             '"n": "null"\nt: "~"\nd: "2024-01-01"\np: "plain text: ok"\nq: "a #b"\nr: "a:"\nc: "tab\\there"\n'
         ) ;
+        // a lone surrogate and characters JSON.stringify() leaves as is (DEL to NBSP) are escaped, a surrogate pair is plain
+        t.expect1($yaml(['\ud800', '\u007f\u00a0', 'a\u{1f600}'])).is('- "\\ud800"\n- "\\u007f\\u00a0"\n- a\u{1f600}\n') ;
     }) ;
 
     group.unary("multi-line strings", async(t) => {
@@ -48,6 +50,14 @@ export const yamlGroups = TSTest.group("$yaml() function", async (group) => {
             'a: |-\n  l1\n  l2\nb: |\n  l1\n  l2\nc: |+\n  l1\n\nd: " x\\ny"\ne: "a\\r\\nb"\n'
         ) ;
         t.expect1($yaml(['a\n\n b'])).is('- |-\n  a\n\n   b\n') ;
+        t.expect2($yaml({ f:'\na', g:'\n\n' })).is('f: |-\n\n  a\ng: "\\n\\n"\n') ;   // leading empty lines, only new lines
+    }) ;
+
+    group.unary("wrapper objects (like JSON.stringify())", async(t) => {
+        t.expect0($yaml([Object(3), Object('a'), Object(false)])).is('- 3\n- a\n- false\n') ;
+        t.expect1(() => $yaml(Object(BigInt(1)))).throws((e:any) => e instanceof TSError) ;   // an unwrapped bigint
+        t.expect2($yaml({ [Symbol.toStringTag]:'Number', a:1 })).is('a: 1\n') ;              // a lure: an ordinary object
+        t.expect3($yaml(Object('l1\nl2'))).is('|-\n  l1\n  l2\n') ;                       // the unwrapped string follows the string rules
     }) ;
 
     group.unary("errors", async(t) => {

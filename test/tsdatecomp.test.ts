@@ -1,6 +1,6 @@
 import { TSMaxTimeStamp, TSMaxYear, TSMinTimeStamp, TSMinYear, __pad2, __pad3, __pad4, __pad6 } from "../src/datecore"
 import { TSDate, TSDay, TSHour, TSMinute} from "../src/tsdate";
-import { TSDateComp, TSDateCompLike, $components, $components2date, $components2string, $components2StringWithOffset, $components2stringformat, $components2timestamp, $componentsarevalid, $componentshavetime, $datetimeDescription, $duration, $duration2String, $durationcomponents, $durationDescription, $durationNumber2StringFormat, $parsedate, $parsedatetime, $parsetime, $timecomponents, $timezoneOffsetWithComponents, TSDateForm, TSDurationComp } from "../src/tsdatecomp";
+import { TSDateComp, TSDateCompLike, $components, $components2date, $components2string, $components2StringWithOffset, $components2stringformat, $components2timestamp, $componentsarevalid, $componentshavetime, $datetimeDescription, $duration, $duration2String, $durationcomponents, $durationDescription, $durationNumber2StringFormat, $isostring2components, $parsedate, $parsedatetime, $parsetime, $timecomponents, $timezoneOffsetWithComponents, TSDateForm, TSDurationComp } from "../src/tsdatecomp";
 import { uint } from "../src/types";
 import { TSTest } from '../src/tstester';
 import { $timeBetweenDates } from "../src/date";
@@ -578,6 +578,49 @@ export const dateCompGroups = [
             t.expect3(V.map(__pad3)).is(P(3)) ;
             t.expect4(V.map(__pad4)).is(P(4)) ;
             t.expect6(V.map(__pad6)).is(P(6)) ;
+        }) ;
+    }),
+    TSTest.group("ISO 8601 parsing: fast path of the canonical forms (1.8.16)", async (group) => {
+        const C = (year:number, month:number, day:number, hour = 0, minute = 0, second = 0) => ({ year, month, day, hour, minute, second }) ;
+
+        group.unary("canonical forms accepted, with every time precision, '.000', the GMT zones and t/z", async (t) => {
+            t.expect0($isostring2components('2024-02-29')).is(C(2024, 2, 29)) ;
+            t.expect1($isostring2components('2024-02-29T12')).is(C(2024, 2, 29, 12)) ;
+            t.expect2($isostring2components('2024-02-29T12:30')).is(C(2024, 2, 29, 12, 30)) ;
+            t.expect3($isostring2components('2024-02-29T12:30:45')).is(C(2024, 2, 29, 12, 30, 45)) ;
+            t.expect4($isostring2components('2024-02-29t12:30:45.000z')).is(C(2024, 2, 29, 12, 30, 45)) ;
+            t.expect5(['Z', 'z', '+00', '+0000', '+00:00'].map(z => $isostring2components(`2024-02-29T23:59:59${z}`))).is(Array(5).fill(C(2024, 2, 29, 23, 59, 59))) ;
+            t.expect6($isostring2components('0001-01-01T00:00:00')).is(C(1, 1, 1)) ;
+            t.expect7($isostring2components('9999-12-31T23:59:59')).is(C(9999, 12, 31, 23, 59, 59)) ;
+            t.expect8(TSDate.fromIsoString('2024-02-29T12:30:45Z')?.toIsoString()).is('2024-02-29T12:30:45') ;
+        }) ;
+
+        group.unary("invalid canonical strings refused", async (t) => {
+            const refused = [
+                '0000-01-01', '2023-02-29', '2024-00-10', '2024-13-01', '2024-01-00', '2024-01-32', '2024-04-31',
+                '2024-01-01T24:00:00', '2024-01-01T23:60:00', '2024-01-01T23:59:60', '2024-01-01T23:59:61', '2024-01-01T99',
+                '2024-01-01T12:30:45.001', '2024-01-01T12:30:45.0', '2024-01-01T12:30:45.0000', '2024-01-01T12:30:45,000',
+                '2024-01-01T12:30:45+01:00', '2024-01-01T12:30:45-00:00', '2024-01-01T12:30:45+00:0', '2024-01-01T12:30:45ZZ',
+                '2024-01-01T12:30:45UTC', '2024-01-01T', '2024-01-01TZ', '2024-01-01Z', '2024-01-01 12:30:45', '2024-01-01T12:30:',
+                '2024-01-01T12:30:45T', '2024-0a-01', '2024-01-01T1a'
+            ] ;
+            t.expect0(refused.filter(s => $isostring2components(s) !== null)).is([]) ;
+            t.expect1(refused.filter(s => TSDate.fromIsoString(s) !== null)).is([]) ;
+        }) ;
+
+        group.unary("non canonical forms still parsed by the general code", async (t) => {
+            t.expect0($isostring2components(' 2024-02-29T12:30:45 ')).is(C(2024, 2, 29, 12, 30, 45)) ;
+            t.expect1($isostring2components('\u00a02024-02-29\u2028')).is(C(2024, 2, 29)) ;
+            t.expect2($isostring2components('2024-2-9T1:2:3')).is(C(2024, 2, 9, 1, 2, 3)) ;
+            t.expect3($isostring2components('20240229T123045Z')).is(C(2024, 2, 29, 12, 30, 45)) ;
+            t.expect4($isostring2components('024-02-29')).is(C(24, 2, 29)) ;
+            t.expect5($isostring2components('02024-02-29')).is(C(2024, 2, 29)) ;
+        }) ;
+
+        group.unary("noTime option", async (t) => {
+            t.expect0($isostring2components('2024-02-29', { noTime:true })).is(C(2024, 2, 29)) ;
+            t.expect1($isostring2components('2024-02-29T12:30:45', { noTime:true })).null() ;
+            t.expect2($parsedate('2024-02-29T00:00:00', TSDateForm.ISO8601)).null() ;
         }) ;
     }),
 ] ;

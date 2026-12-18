@@ -1,10 +1,12 @@
-import { $hasproperties } from "./commons";
-import { $isarray, $isnumber, $isstring, $ok } from "./core";
-import { $numcompare } from "./compare";
+import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
+
+// core imports
+import { $isarray, $isnumber, $isstring, $ok, $hasproperties, $numcompare } from "./core";
 import { $deepFreeze } from "./object";
 import { TSError } from "./tserrors";
+
+// other foundation imports
 import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
-import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
 
 export interface TSPoint {
     x:number ;
@@ -642,7 +644,7 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
     { return new TSRect(this.minX, this.minY, this.width, this.height) ; }
    
     // this method returns 5 points
-    public closedPolygon(updatesYCoordinatesfirst:boolean = false):TSPoint[] {
+    public closedPolygon(updatesYCoordinatesfirst:Nullable<boolean> = false):TSPoint[] {
         const x1 = this.minX, y1 = this.minY, x2 = this.maxX, y2 = this.maxY ;
         return updatesYCoordinatesfirst ?
             [{x:x1,y:y1}, {x:x1, y:y2}, {x:x2, y:y2}, {x:x2, y:y1}, {x:x1, y:y1}] :
@@ -684,8 +686,8 @@ export class TSRect implements TSFrame, TSObject, TSLeafInspect, TSClone<TSRect>
     }
     
     // ============ private methods ===============
-    private _setInternalValues(message:string, x:any, y:any, w:any, h:any, _moreTest:boolean = true) {
-        if (_moreTest && $isnumber(x) && $isnumber(y) && $isnumber(w) && $isnumber(h) && w >= 0 && h >= 0) { // NOSONAR: one test validating x, y, w, h together (_moreTest is the caller check)
+    private _setInternalValues(message:string, x:any, y:any, w:any, h:any, _moreTest:Nullable<boolean> = true) {
+        if ((_moreTest ?? true) && $isnumber(x) && $isnumber(y) && $isnumber(w) && $isnumber(h) && w >= 0 && h >= 0) { // NOSONAR: one test validating x, y, w, h together (_moreTest is the caller check)
             this.x = x ; this.y = y ;
             this.w = w ; this.h = h ;    
         }
@@ -714,12 +716,12 @@ export function TSValidSize(A:Nullable<TSSize>):boolean { return $ok(A) && A!.w 
 export function TSCompareSizes(A:TSSize, B:TSSize):Comparison { return $numcompare(TSArea(A), TSArea(B)) ; }
 
 export interface TSAssertFormatOptions {
-    defaultSize?:TSSize,
-    minimalSize?:TSSize,
-    maximalSize?:TSSize,
-    invalidSizeRaise?:boolean,
-    undersizeRaise?:boolean,
-    oversizeRaise?:boolean
+    defaultSize?:TSSize | null ,
+    minimalSize?:TSSize | null,
+    maximalSize?:TSSize | null,
+    invalidSizeRaise?:boolean | null,
+    undersizeRaise?:boolean | null,
+    oversizeRaise?:boolean | null
 } ;
 
 export function TSAssertFormat(format:Nullable<TSDocumentFormat|TSSize>, opts:TSAssertFormatOptions={}):TSSize 

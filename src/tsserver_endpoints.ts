@@ -1,15 +1,18 @@
 import { IncomingMessage, ServerResponse } from "http" ; // NOSONAR: no 'node:' prefix for webpack 5
 
-import { $keys, $string } from "./commons";
-import { $defined, $ftrim, $isarray, $isfunction, $isproperty, $issafekey, $isstring, $length, $ok, $strlen, $value, $valueorundefine } from "./core";
+import { Nullable, TSDictionary } from "./types";
+
+// core imports
+import { $string } from "./stringcore";
+import { $defined, $ftrim, $isarray, $isfunction, $isproperty, $issafekey, $length, $ok, $strlen, $value, $valueorundefine, $keys } from "./core";
 import { __hex4 } from "./string_tables";
+
+// other foundation imports
 import { TSCharset } from "./tscharset";
 import { TSError } from "./tserrors";
 import { TSLeafOptionalNode, TSNode, TSParser, TSParserOptions, isLeafParserType } from "./tsparser";
 import { Resp, Verb } from "./tsrequest";
-import { TSServerLogger, TSServerLogType } from "./tsserver";
 import { TSEndPoint, TSEndPointController, TSEndPointsDefinitionDictionary, TSEndpointsDefinition, TSServerAfterHook, TSServerBeforeHook, TSServerErrorCodes, TSServerRequest, TSServerResponse } from "./tsserver_types";
-import { Nullable, TSDictionary } from "./types";
 import { $inspect, $jsonparse, $logterm, $readStreamBuffer } from "./utils";
 
 /** @internal */
@@ -17,12 +20,11 @@ export class TSServerEndPoint {
 
     public readonly uri:string ;
     public readonly depth:number ; // measures the number of components of the path
-    private readonly _logger: TSServerLogger|undefined;
     private readonly _managers:Map<Verb,TSServerEndPointManager> ;
     private readonly _pathRegex:RegExp|null ;
     private readonly _tokens:TSPathToken[] ;
 
-    constructor (path: string, definition: TSEndpointsDefinition, logger?: TSServerLogger) {
+    constructor (path: string, definition: TSEndpointsDefinition) {
         path = $ftrim(path) ;
         const len = path.length ;
         if ($isfunction(definition)) { definition = { GET: { controller:definition } as TSEndPoint } as TSEndpointsDefinition ; }
@@ -45,7 +47,7 @@ export class TSServerEndPoint {
             if (!Object.values(Verb).includes(m)) {
                 TSError.throw(`TSServerEndPoint.constructor() : end points path '${path}' did define invalid '${m}' request method.`, errorOptions) ; 
             }
-            this._managers.set(m, new TSServerEndPointManager(m, ($isfunction(def[m]) ? { controller:def[m] } : def[m]) as TSEndPoint, errorOptions, logger)) ;
+            this._managers.set(m, new TSServerEndPointManager(m, ($isfunction(def[m]) ? { controller:def[m] } : def[m]) as TSEndPoint, errorOptions)) ;
         }) ;
 
         // ========== path regex construction =========
@@ -54,7 +56,6 @@ export class TSServerEndPoint {
         this.depth = parsed.depth ;
         this._tokens = parsed.tokens ;
         this._pathRegex = parsed.regString.length === 0 ? null : new RegExp('^'+parsed.regString+'$', 'i') ; 
-        this._logger = logger;
     }
 
     public get isStatic():boolean { return !$ok(this._pathRegex) ; } 
@@ -86,7 +87,7 @@ export class TSServerEndPoint {
         return ret ;
     }
 
-    public async execute(req: TSServerRequest, res: ServerResponse, logme?:boolean, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
+    public async execute(req: TSServerRequest, res: ServerResponse, logme?:Nullable<boolean>, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
         const manager = this._managers.get(req.method) ;
         if (!$ok(manager)) { 
            TSError.throw(`Method '${req.method}' not implemented on url '${req.url.pathname}'`, Resp.NotImplemented, {
@@ -95,8 +96,9 @@ export class TSServerEndPoint {
              serverError:TSServerErrorCodes.MethodNotImplemented
             }) ; 
         }
-        if (logme) { await this._logger?.(TSServerLogType.Developer, manager.developerDesc(req.url.pathname), undefined, req.message); }
-        await manager!.execute(req, res, logme, hooks) ;
+        const dlog = _developerLog(logme, hooks) ;
+        if (dlog) { await dlog(manager!.developerDesc(req.url.pathname), req.message) ; }
+        await manager!.execute(req, res, dlog, hooks) ;
     }
 }
 
@@ -109,7 +111,21 @@ export interface TSServerRequestHooks {
     after:TSServerAfterHook[] ;
     sendError:(e:any, req:IncomingMessage, res:ServerResponse) => Promise<void> ;
     logError:(message:string, req:IncomingMessage) => Promise<void> ;
+    logDeveloper:(message:string, req:IncomingMessage) => Promise<void> ;
 }
+
+// writes a developer message of an end point
+type TSDeveloperLog = (message:string, req:IncomingMessage) => Promise<void> ;
+
+// without server (no hooks), the developer messages are printed on the terminal
+const _terminalDeveloperLog:TSDeveloperLog = (message:string, _req:IncomingMessage):Promise<void> => {
+    $logterm(`&0&xfoundation-ts[&pDEBUG&x]-&0${message}`) ;
+    return Promise.resolve() ;
+} ;
+
+// the developer log of a request: undefined when the server is not in developer mode
+function _developerLog(logme:Nullable<boolean>, hooks:Nullable<TSServerRequestHooks>):TSDeveloperLog|undefined
+{ return logme ? $value(hooks?.logDeveloper, _terminalDeveloperLog) : undefined ; }
 
 /** @internal */
 export function __serverHooks<T>(fn:string, hooks:Nullable<T|T[]>):T[] {
@@ -183,7 +199,6 @@ class TSServerEndPointManager {
     private readonly _bodyParser?:TSParser ;
     private readonly _responseParser?:TSParser ;
     private readonly _context:TSDictionary|undefined ;
-    private readonly _logger: TSServerLogger|undefined;
     private readonly _before:TSServerBeforeHook[] ;
     private readonly _after:TSServerAfterHook[] ;
 
@@ -196,7 +211,7 @@ class TSServerEndPointManager {
         'application/x-latex'
     ] ;
 
-    constructor(m:Verb, ep:TSEndPoint, errorOptions:TSServerEndPointErrorOptions, logger?: TSServerLogger) {
+    constructor(m:Verb, ep:TSEndPoint, errorOptions:TSServerEndPointErrorOptions) {
         if (!$isfunction(ep.controller)) {
             TSError.throw(`TSServerEndPointManager.constructor() : end points path '${errorOptions.path}' has no valid controller function.`, errorOptions) ; 
         }
@@ -207,7 +222,6 @@ class TSServerEndPointManager {
         this._controller = ep.controller ;
         this._method = m ;
         this._context = $valueorundefine(ep.context) ;
-        this._logger = logger;
         const hooksFn = `TSServerEndPointManager.constructor() : end points path '${errorOptions.path}'` ;
         this._before = __serverHooks(hooksFn, ep.before) ;
         this._after = __serverHooks(hooksFn, ep.after) ;
@@ -215,18 +229,18 @@ class TSServerEndPointManager {
 
     public developerDesc(msg:string):string { return `${this._method}:${$string(msg)} [queryParser:${$ok(this._queryParser)}, bodyParser:${$ok(this._bodyParser)}, responseParser:${$ok(this._responseParser)}]` ; }
     
-    public async execute(req: TSServerRequest, res: ServerResponse, logme?:boolean, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
+    public async execute(req: TSServerRequest, res: ServerResponse, dlog?:TSDeveloperLog, hooks?:Nullable<TSServerRequestHooks>):Promise<void> {
         const before = [...$value(hooks?.before, []), ...this._before] ;
         const after = [...this._after, ...$value(hooks?.after, [])] ;
         const resp = new TSServerResponse(res, this._responseParser) ;
         // without any hook, the request is processed as before: the errors are sent by the server
         // and the controller receives the end point context itself
-        if (!before.length && !after.length) { return this._process(req, resp, this._context, logme) ; }
+        if (!before.length && !after.length) { return this._process(req, resp, this._context, dlog) ; }
 
         const context:TSDictionary = { ...this._context } ; // the per request context
         let error:any = undefined ;
         try {
-            if (await this._runBeforeHooks(before, req, resp, context)) { await this._process(req, resp, context, logme) ; }
+            if (await this._runBeforeHooks(before, req, resp, context)) { await this._process(req, resp, context, dlog) ; }
         }
         catch (e) {
             error = e ;
@@ -236,13 +250,13 @@ class TSServerEndPointManager {
         if ($ok(error) && !$isfunction(hooks?.sendError)) { throw error ; } // no server to send it
     }
 
-    private async _process(req: TSServerRequest, resp:TSServerResponse, context:TSDictionary|undefined, logme?:boolean):Promise<void> {
-        if ($ok(this._queryParser)) { await this._parseQuery(this._queryParser, req, logme) ; }
-        if ($ok(this._bodyParser)) { await this._parseBody(this._bodyParser, req, logme) ; }
+    private async _process(req: TSServerRequest, resp:TSServerResponse, context:TSDictionary|undefined, dlog?:TSDeveloperLog):Promise<void> {
+        if ($ok(this._queryParser)) { await this._parseQuery(this._queryParser, req, dlog) ; }
+        if ($ok(this._bodyParser)) { await this._parseBody(this._bodyParser, req, dlog) ; }
 
-        await this._debug(logme, req, 'calling internal controller') ; 
+        await this._debug(dlog, req, 'calling internal controller') ; 
         await this._controller(req, resp, context) ; // QUESTION: this method may also throw, so get the stack in the info ?
-        await this._debug(logme, req, 'resumed from internal controller') ;
+        await this._debug(dlog, req, 'resumed from internal controller') ;
     }
 
     // returns false if a before hook did stop the processing
@@ -267,27 +281,27 @@ class TSServerEndPointManager {
         }
     }
 
-    private async _parseQuery(parser:TSParser, req: TSServerRequest, logme?:boolean) {
+    private async _parseQuery(parser:TSParser, req: TSServerRequest, dlog?:TSDeveloperLog) {
         const options:TSParserOptions = { errors:[], context:'url' } ;
         const params = _queryParameters(req.url.searchParams, parser, options.errors!) ;
-        await this._debug(logme, req, 'request query', params) ;
+        await this._debug(dlog, req, 'request query', params) ;
         if (options.errors!.length > 0 || !parser.validate(params, options)) {
-            await this._debug(logme, req, 'impossible to validate query') ;
+            await this._debug(dlog, req, 'impossible to validate query') ;
             this._throwBadRequest(req, `Bad query for ${this._method} request on url '${req.url.pathname}'`, TSServerErrorCodes.BadQueryStructure, options.errors) ;
         }
         req.query = parser.rawInterpret(params) ;
-        await this._debug(logme, req, 'final interpreted query', req.query) ;
+        await this._debug(dlog, req, 'final interpreted query', req.query) ;
     }
 
-    private async _parseBody(parser:TSParser, req: TSServerRequest, logme?:boolean) {
+    private async _parseBody(parser:TSParser, req: TSServerRequest, dlog?:TSDeveloperLog) {
         const buffer = await $readStreamBuffer(req.message) ;
         const options:TSParserOptions = { errors:[] } ;
-        await this._debug(logme, req, 'request body', buffer) ;
+        await this._debug(dlog, req, 'request body', buffer) ;
 
         // an empty body is an absent body (it used to be decoded, so that a missing JSON body gave a bad JSON error)
         if (!$length(buffer)) {
             if (parser.mandatory) {
-                await this._debug(logme, req, 'missing body content') ;
+                await this._debug(dlog, req, 'missing body content') ;
                 this._throwBadRequest(req, `No body content for ${this._method} request on url '${req.url.pathname}'`, TSServerErrorCodes.MissingBody) ;
             }
             req.body = undefined ;
@@ -295,38 +309,38 @@ class TSServerEndPointManager {
         }
             
         const mtype = $ftrim(req.message.headers['content-type']).toLowerCase() ;
-        await this._debug(logme, req, 'MIME type', mtype) ;
+        await this._debug(dlog, req, 'MIME type', mtype) ;
         if (mtype.length === 0) {
-            await this._debug(logme, req, 'bad MIME type') ;
+            await this._debug(dlog, req, 'bad MIME type') ;
             this._throwBadRequest(req, `No mime type specifies for body of ${this._method} request on url '${req.url.pathname}'`, TSServerErrorCodes.MissingMimeType) ;
         }
 
-        const body = await this._decodedBody(buffer, mtype, options, req, logme) ;
+        const body = await this._decodedBody(buffer, mtype, options, req, dlog) ;
         if (!parser.validate(body, options)) {
-            await this._debug(logme, req, 'impossible to validate body') ;
+            await this._debug(dlog, req, 'impossible to validate body') ;
             this._throwBadRequest(req, `Bad body content for ${this._method} request on url '${req.url.pathname}'`, TSServerErrorCodes.BadBodyStructure, options.errors) ;
         }
         req.body = parser.rawInterpret(body) ;
-        await this._debug(logme, req, 'final intepreted body', req.body) ;
+        await this._debug(dlog, req, 'final intepreted body', req.body) ;
     }
 
     // text bodies are decoded as UTF8 strings and JSON bodies are parsed (which sets the parser context to json)
-    private async _decodedBody(buffer:any, mtype:string, options:TSParserOptions, req: TSServerRequest, logme:boolean = false):Promise<any> { 
+    private async _decodedBody(buffer:any, mtype:string, options:TSParserOptions, req: TSServerRequest, dlog?:TSDeveloperLog):Promise<any> { 
         if (!mtype.startsWith('text/') && !TSServerEndPointManager.__textMimes.includes(mtype)) { return buffer ; }
 
         // we have a string. we consider only UTF8 charsets
-        await this._debug(logme, req, 'text type', true) ;
+        await this._debug(dlog, req, 'text type', true) ;
         const text = TSCharset.utf8Charset().stringFromBytes(buffer) ;
         if (mtype !== 'application/json') { return text ; }
 
-        await this._debug(logme, req, 'json type', true) ;
+        await this._debug(dlog, req, 'json type', true) ;
         options.context = 'json' ;
         const json = $jsonparse(text) ;
         if (!$defined(json)) { 
-            await this._debug(logme, req, 'impossible to decode JSON body') ;
+            await this._debug(dlog, req, 'impossible to decode JSON body') ;
             this._throwBadRequest(req, `Unable to parse JSON body of ${this._method} request on url '${req.url.pathname}'`, TSServerErrorCodes.BadJSONBody) ;
         }
-        await this._debug(logme, req, 'json decoded body', json) ;
+        await this._debug(dlog, req, 'json decoded body', json) ;
         return json ;
     }
 
@@ -334,22 +348,13 @@ class TSServerEndPointManager {
         TSError.throw(message, Resp.BadRequest, {
             method:this._method,
             path:$strlen(req.url.pathname) ? req.url.pathname : '/',
-            ...(errors !== undefined ? { errors:errors } : {}),
+            ...($ok(errors) ? { errors:errors } : {}),
             serverError:serverError
         }) ;
     }
 
-    private async _debug(logme:Nullable<boolean>, req: TSServerRequest, item:string, value: any = undefined) {
-        if (logme) { await this._logme(req, item, value) ; }
-    }
-
-    private async _logme(req: TSServerRequest, item:string, value: any = undefined) {
-        if ($isfunction(this._logger)) {
-            const message = item + ($ok(value) ? `: ${$inspect(value)}`: "");
-            await this._logger?.(TSServerLogType.Developer, message, undefined, req.message)
-        } else {
-            _logme(req, item, value);
-        }
+    private async _debug(dlog:TSDeveloperLog|undefined, req: TSServerRequest, item:string, value: any = undefined) {
+        if (dlog) { await dlog($ok(value) ? `${item}: ${$inspect(value)}` : item, req.message) ; }
     }
 }
 
@@ -546,10 +551,4 @@ async function _sendHookedError(e:any, req:TSServerRequest, res:ServerResponse, 
 async function _logHookError(message:string, req:TSServerRequest, hooks?:Nullable<TSServerRequestHooks>) {
     try { await hooks?.logError(message, req.message) ; }
     catch { /* a failing logger must not break the response */ }
-}
-
-function _logme(_:TSServerRequest, item:string, value:any = undefined) {
-    const is = $isstring(value) ;
-    const lineReturn = $ok(value) ? '\n' : '';
-    $logterm(`&0&xfoundation-ts[&pDEBUG&x]-${item}:&0${is?' "':lineReturn}&y${$inspect(value)}${is?'&x"':''}&0`) ;
 }

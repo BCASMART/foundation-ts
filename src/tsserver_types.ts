@@ -1,13 +1,19 @@
 import * as http from "http"; // NOSONAR: no 'node:' prefix for webpack 5
 
-import { Resp, Verb } from "./tsrequest";
 import { Nullable, TSDataLike, TSDictionary } from "./types";
-import { TSLeafNode, TSNode, TSParser, TSParserOptions } from "./tsparser" ;
-import { $isdataobject, $string } from "./commons";
+
+// core imports
 import { $ok, $value } from "./core";
-import { $uint8ArrayFromDataLike } from "./data";
+import { $string } from "./stringcore";
 import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $isdataobject } from "./commons";
+import { $uint8ArrayFromDataLike } from "./data";
 import { TSURL } from "./tsurl";
+import { Resp, Verb } from "./tsrequest";
+import { TSLeafNode, TSNode, TSParser, TSParserOptions } from "./tsparser" ;
+import type { TSServer } from "./tsserver";
 
 
 export interface TSServerRequest {
@@ -77,9 +83,9 @@ export type TSServerAfterHook = (req:TSServerRequest, resp:TSServerResponse, con
 
 export interface TSEndPoint {
     controller:TSEndPointController ;
-    query?: {[key: string]: TSLeafNode } ;
-    body?:TSNode ;
-    response?:TSNode ;
+    query?: {[key: string]: TSLeafNode }  | null ;
+    body?:TSNode | null ;
+    response?:TSNode | null ;
     context?:TSDictionary | null ;
     before?:TSServerBeforeHook | TSServerBeforeHook[] | null ;
     after?:TSServerAfterHook | TSServerAfterHook[] | null ;
@@ -107,9 +113,9 @@ export type TSEndpointsDefinition = TSEndPointsDefinitionDictionary | TSEndPoint
 
 // response of OPTIONS preflights requests
 export interface TSPreflightResponse {
-    allowedOrigin:Nullable<string> ; // if not set or empty, allowed origin is '*'
-    allowedMethods:Nullable<string|string[]> ; // allowed methods. if not set or '*', all Verb union
-    allowedHeaders:Nullable<string|string[]> ; // if not set '*'
+    allowedOrigin?: string  | null ; // if not set or empty, allowed origin is '*'
+    allowedMethods?: string|string[] | null ; // allowed methods. if not set or '*', all Verb union
+    allowedHeaders?: string|string[] | null ; // if not set '*'
     timeout?:number | null ; // max age value in seconds
     // if not set or 0 or >= 86400 (1 day) the response is valid 1 day. if duration > 0 and duration < 10, duration = 10 
 }
@@ -127,15 +133,24 @@ export type TSResourceMimeChecker = (extension:Nullable<string>) => Nullable<str
 
 export interface TSWebSiteDefinition {
     folder:string ;
-    mimeChecker?:TSResourceMimeChecker ;
-    maxCacheSize?:number,
-    maxCachedFileSize?:number,
-    maxCachedFiles?:number,
-    maxBlacklistedFiles?:number,
-    blacklistDuration?:number,     // seconds during which a missing file is not looked for again (default 60)
-    cacheControl?:string|null      // the Cache-Control header of the files (default 'no-cache': the browsers revalidate 
-                                   // them with conditional requests answered by 304). null or '' sends no header
+    mimeChecker?:TSResourceMimeChecker|null ;
+    maxCacheSize?:number|null,
+    maxCachedFileSize?:number|null,
+    maxCachedFiles?:number|null,
+    maxBlacklistedFiles?:number|null,
+    blacklistDuration?:number|null, // seconds during which a missing file is not looked for again (default 60)
+    cacheControl?:string|null       // the Cache-Control header of the files (default 'no-cache': the browsers revalidate 
+                                    // them with conditional requests answered by 304). null or '' sends no header
 }
+
+export type TSServerLogger = (type:TSServerLogType, messages:string, server?: TSServer, req?: http.IncomingMessage) => Promise<void> ;
+
+export enum TSServerLogType {
+    Developer = 'Dev',
+    Log       = 'Info',
+    Warning   = 'Warning',
+    Error     = 'Error'
+} ;
 
 export enum TSServerErrorCodes {
     MissingMimeType = 10000,

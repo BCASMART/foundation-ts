@@ -1,4 +1,6 @@
 import { Comparison } from "./types";
+
+// core imports
 import { $ismethod } from "./core";
 
 export interface TSObject {

@@ -1,26 +1,30 @@
+import { continent, ContinentNames, Countries, country, Currencies, currency, language, Languages, NonNullFields, Nullable, StringDictionary, StringTranslation, TSDictionary } from "./types";
+
+// core imports
 import { $ftrim, $inbrowser, $isarray, $isobject, $issafekey, $isstring, $ok, $strlen, $value, $valueornull } from "./core";
-import { continent, ContinentNames, Countries, country, Currencies, currency, language, Languages, Nullable, StringDictionary, StringTranslation, TSDictionary } from "./types";
-import { $absolute, $isdirectory, $readBuffer } from "./fs";
-import os from 'os' // NOSONAR: no 'node:' prefix for webpack 5
-import { TSCountry } from "./tscountry";
-import localesList from './locales.json'
-import { $logterm } from "./utils";
-import { $env } from "./env";
-import { $ascii, $strictascii } from "./strings";
+import { __parsenv, type TSEnvOptions } from "./envcore";
+import { $ascii, $strictascii } from "./stringcore";
 import { TSError } from "./tserrors";
-import { EncodingOrCharset } from "./tscharset";
 import { $deepFreeze, $freeze } from "./object";
+
+// other foundation imports
+import { $absolute, $isdirectory, $readBuffer, __setTmpDirectory, __tmpDirectory } from "./fs";
+import { TSCountry } from "./tscountry";
+import { $logterm } from "./utils";
+import { $charset, EncodingOrCharset } from "./tscharset";
+
+import localesList from './locales.json'
 
 export type LocaleInfo = language|country|TSCountry|Locales ;
 export interface Locales {
     names:StringTranslation;
     language: language,
     months:string[];
-    monthsList?:string[];
+    monthsList?:string[]|null;
     shortMonths:string[];
     days:string[];
-    ordinals?:string[];
-    daysList?:string[];
+    ordinals?:string[]|null;
+    daysList?:string[]|null;
     shortDays:string[];
     startingWeekDay:number;
     dateTimeFormat:string;
@@ -33,7 +37,7 @@ export interface Locales {
     partialTimeFormat:string;
     ampm:string[];
     continentNames:ContinentNames;
-    currencies?:CurrenciesInfo;
+    currencies?:CurrenciesInfo|null;
     unitNames:TSDictionary<Array<string>>;
 }
 
@@ -51,7 +55,14 @@ export interface DefaultsConfigurationOptions {
 }
 export type StringTranslations = { [key in Languages]?:StringDictionary } ;
 export type CurrenciesInfo = { [key in Currencies]?: { [key in Languages]?:Partial<CurrencyInfo> }} ;
-export interface CurrencyInfo { unit:string ; units:string ; subunit:string ; subunits:string, code?:string, subcode?:string }
+export interface CurrencyInfo { 
+    unit:string ; 
+    units:string ; 
+    subunit:string ; 
+    subunits:string, 
+    code?:string, 
+    subcode?:string 
+}
 export class TSDefaults {
 	private static __instance: TSDefaults ;
     // true only while the constructor loads the countries: TSCountry.__loadCountries() builds
@@ -79,21 +90,21 @@ export class TSDefaults {
      * The Locales objects are shared by the whole application (returned by reference by
      * locales() and $locales()): they are deeply frozen at load time.
      */
-    private static readonly __locales = $deepFreeze(localesList as Locales[]) ;
+    private static readonly __locales = $deepFreeze(localesList as NonNullFields<Locales>[]) ;
     private _defaultLanguage:language ;
     private _defaultCurrency:currency ;
     private _defaultCountry:TSCountry ;
-    private _tmpDirectory:string = $inbrowser() ? '' : os.tmpdir() ;
 
     private _values:TSDictionary = {} ;
     private _localizations:StringTranslations = {} ;
     private readonly _countriesMap:Map<string, country> ;
     private readonly _languagesMap:Map<string, language> ;
     private readonly _currenciesMap:Map<string, currency> ;
-    private readonly _managedLocalesMap:Map<string, Locales> ;
+    private readonly _managedLocalesMap:Map<string, NonNullFields<Locales>> ;
     private readonly _managedLanguages:language[] ;
 
     private constructor() {        
+        __tmpDirectory() ; // the temporary directory (owned by fs) is pinned when the defaults are created
         this._countriesMap = new Map<string,country>() ;
         Object.keys(Countries).forEach(e => this._countriesMap.set(e, e as country)) ;
         this._languagesMap = new Map<string,language>() ;
@@ -102,7 +113,7 @@ export class TSDefaults {
         Object.keys(Currencies).forEach(e => this._currenciesMap.set(e, e as currency)) ;
         this._managedLanguages = TSDefaults.__locales.map(loc => loc.language) ;
 
-        let managedLocales = new Map<string, Locales>() ;
+        let managedLocales = new Map<string, NonNullFields<Locales>>() ;
         TSDefaults.__locales.forEach ( loc => {
             managedLocales.set(loc.language, loc) ;
             this._managedLanguages.forEach(l => managedLocales.set($ascii(loc.names[l]!).toLowerCase(), loc)) ;
@@ -193,7 +204,7 @@ export class TSDefaults {
         return {}
     }
 
-    public locales(locale?:Nullable<TSCountry|string>):Locales {
+    public locales(locale?:Nullable<TSCountry|string>):NonNullFields<Locales> {
         if (locale instanceof TSCountry) { return locale.locales ; }
         locale = $strictascii($ftrim(locale)) ;
         if ($strlen(locale) > 0) {
@@ -233,14 +244,14 @@ export class TSDefaults {
     
     public get tmpDirectory() {
         TSError.assertNotInBrowser('TSDefaults.tmpDirectory') ;
-        return this._tmpDirectory ;
+        return __tmpDirectory() ;
     }
     public setTmpDirectory(path:string) {
         TSError.assertNotInBrowser('TSDefaults.setTmpDirectory') ;
         if (!$isdirectory(path)) {
             TSError.throw('TSDefaults.setTmpDirectory(): bad path parameter', { path: path }) ;
         }    
-        this._tmpDirectory = path ;
+        __setTmpDirectory(path) ;
     }
 
     // these 3 methods permits using software to store global values on unique Defaults instance
@@ -274,7 +285,7 @@ export class TSDefaults {
         if (!$ok(buffer)) { 
             if (debug) { $logterm(`&R&w TSDefaults.configure(): impossible to read environment file '${path}'  &0`) ; }
         }
-        else if (!$ok($env(buffer, { merge:process.env as StringDictionary, ...opts }))) {
+        else if (!$ok(_configurationEnv(buffer, { merge:process.env as StringDictionary, ...opts }))) {
             if (debug) { $logterm(`&R&w TSDefaults.configure(): impossible to interpret environment file '${path}'  &0`) ; }
         }
     }
@@ -288,8 +299,13 @@ export class TSDefaults {
 
 }
 
+// interprets the .env file read by TSDefaults.configure() like $env() does (env.ts, which is not imported here)
+function _configurationEnv(buffer:Buffer, opts:TSEnvOptions):TSDictionary|null {
+    return __parsenv($charset(opts.encoding).stringFromData(buffer), opts, undefined, $logterm) ;
+}
+
 export function $tmp():string { return TSDefaults.defaults().tmpDirectory ; }
-export function $locales(locale?:Nullable<language|country|TSCountry>):Locales { return TSDefaults.defaults().locales(locale) ; }
+export function $locales(locale?:Nullable<language|country|TSCountry>):NonNullFields<Locales> { return TSDefaults.defaults().locales(locale) ; }
 export function $country(s:Nullable<string>):country | null { return TSDefaults.defaults().country(s) ; }
 export function $language(s?:Nullable<TSCountry|string>):language | null { return TSDefaults.defaults().language(s) ; }
 export function $continentName(cont:Nullable<continent>, lang?:Nullable<language>): string | null { return TSDefaults.defaults().continentName(cont, lang) ; }

@@ -5,7 +5,7 @@ import { TSData } from '../src/tsdata';
 import { $charsetFromBytes, TSCharset } from '../src/tscharset';
 import { TSTest } from '../src/tstester';
 import { TSError } from '../src/tserrors';
-import { $bufferFromDataLike, $uint8ArrayFromDataLike } from '../src/data';
+import { $bufferFromDataLike, $uint8ArrayFromDataLike, $uint8ArrayFromStringOrDataLike } from '../src/data';
 import { TSEndianness } from '../src/types';
 
 export const dataGroups = [
@@ -457,6 +457,35 @@ export const dataGroups = [
             c[0] = 0 ;
             t.expectK(buf[1]).is(200) ;                                 // a forced copy is a copy
             t.expectL(Array.from($uint8ArrayFromBytes(buf, { start:1, end:2, forceCopy:true }))).is([200]) ;
+        }) ;
+
+        group.unary("$uint8ArrayFromStringOrDataLike() function (1.8.16)", async (t) => {
+            // a string is converted with the charset (binary by default)
+            t.expect0(Array.from($uint8ArrayFromStringOrDataLike('é'))).is([0xe9]) ;
+            t.expect1(Array.from($uint8ArrayFromStringOrDataLike('é', { encoding:null }))).is([0xe9]) ;
+            t.expect2(Array.from($uint8ArrayFromStringOrDataLike('é', { encoding:'utf8' }))).is([0xc3, 0xa9]) ;
+            t.expect3(Array.from($uint8ArrayFromStringOrDataLike('é', { encoding:TSCharset.utf8Charset() }))).is([0xc3, 0xa9]) ;
+            // a data-like is not encoded
+            const u8 = Uint8Array.from([0xc3, 0xa9]) ;
+            const buf = Buffer.from(u8) ;
+            t.expect4($uint8ArrayFromStringOrDataLike(u8, { encoding:'utf8' }) === u8).true() ;
+            t.expect5($uint8ArrayFromStringOrDataLike(buf) === buf).true() ;
+            t.expect6(Array.from($uint8ArrayFromStringOrDataLike(u8.buffer as ArrayBuffer))).is([0xc3, 0xa9]) ;
+            t.expect7(Array.from($uint8ArrayFromStringOrDataLike(new TSData(buf)))).is([0xc3, 0xa9]) ;
+            t.expect8(Array.from($uint8ArrayFromStringOrDataLike([0xc3, 0xa9] as any))).is([0xc3, 0xa9]) ;
+            t.expect9(() => $uint8ArrayFromStringOrDataLike([1, 256] as any)).throws((e:any) => e instanceof TSError && e.message.startsWith('$uint8ArrayFromStringOrDataLike(): element #1 (256)')) ;
+            // the interval and forceCopy work as in $uint8ArrayFromDataLike()
+            const big = Uint8Array.from([1, 2, 3, 4]) ;
+            const view = $uint8ArrayFromStringOrDataLike(big, { start:1, end:3 }) ;
+            t.expectA(Array.from(view)).is([2, 3]) ;
+            t.expectB(view.buffer === big.buffer).true() ;                  // a view
+            const copy = $uint8ArrayFromStringOrDataLike(big, { forceCopy:true }) ;
+            t.expectC(Array.from(copy)).is([1, 2, 3, 4]) ;
+            t.expectD(copy.buffer === big.buffer).false() ;                 // a copy
+            t.expectE(Array.from($uint8ArrayFromStringOrDataLike([1, 2, 3, 4] as any, { start:2 }))).is([3, 4]) ;
+            // on a string, start and end are character indexes (not byte indexes)
+            t.expectF(Array.from($uint8ArrayFromStringOrDataLike('aé', { encoding:'utf8', end:2 }))).is([0x61, 0xc3, 0xa9]) ;
+            t.expectG(Array.from($uint8ArrayFromStringOrDataLike('aéb', { encoding:'utf8', start:2, end:3 }))).is([0x62]) ;
         }) ;
     })
 ] ;

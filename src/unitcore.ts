@@ -1,15 +1,17 @@
 import { Nullable } from "./types";
+
+// core imports
 import { $ftrim, $ok, $isunsigned } from "./core";
 
 export interface TSUnitOptions {
-    unitName?:string ;
-    pluralUnitName?:string ;
-    unit?:string ;
-    minimalUnit?: number ;
-    maximalUnit?: number ;
-    decimalPlaces?:number ;
-    ignoreZeroDecimals?:boolean ;
-    ignoreMinimalUnitDecimals?:boolean ;
+    unitName?:string|null ;
+    pluralUnitName?:string|null ;
+    unit?:string|null ;
+    minimalUnit?: number|null ;
+    maximalUnit?: number|null ;
+    decimalPlaces?:number|null ;
+    ignoreZeroDecimals?:boolean | null ;
+    ignoreMinimalUnitDecimals?:boolean | null ;
 }
 
 const TSUnitMultiples = ['y', 'z', 'a', 'f', 'p', 'n', 'µ', 'm', '', 'k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'] ;

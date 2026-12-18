@@ -1,20 +1,25 @@
 import * as http from "http";    // NOSONAR: no 'node:' prefix for webpack 5
 import * as https from "https";  // NOSONAR: no 'node:' prefix for webpack 5
+import Socket = NodeJS.Socket;
 
-import { $keys, $objectcount, $string, $strings, $unsigned } from "./commons";
-import { $ftrim, $inbrowser, $isarray, $ismethod, $isnumber, $isunsigned, $length, $ok, $strlen, $value } from "./core";
+import { Nullable, StringDictionary, TIMER_MAX_DELAY, TSDataLike, TSDictionary, uint, uint16, UINT16_MAX } from "./types";
+
+// core imports
+import { $string, $strings } from "./stringcore";
+import { $unsigned } from "./numbercore";
+import { $ftrim, $inbrowser, $isarray, $ismethod, $isnumber, $isunsigned, $length, $ok, $strlen, $value, $keys, $objectcount } from "./core";
+import { $isRespCode, TSError } from "./tserrors";
+
+// other foundation imports
 import { __bufferFromDataLike } from "./data";
 import { $isabsolutepath } from "./fs";
 import { TSCache } from "./tscache";
-import { $isRespCode, TSError } from "./tserrors";
 import { $openAPIDocument, OPENAPI_DEFAULT_PATH, TSServerOpenAPIOptions } from "./tsopenapi";
 import { Resp, Verb } from "./tsrequest";
-import Socket = NodeJS.Socket;
-import { TSPreflightController, TSPreflightResponse, TSEndpointsDefinition, TSServerAfterHook, TSServerBeforeHook, TSServerErrorCodes, TSServerStartStatus, TSWebSiteDefinition } from "./tsserver_types";
+import { TSPreflightController, TSPreflightResponse, TSEndpointsDefinition, TSServerAfterHook, TSServerBeforeHook, TSServerErrorCodes, TSServerLogger, TSServerLogType, TSServerStartStatus, TSWebSiteDefinition } from "./tsserver_types";
 import { __serverHooks, TSEndPointRouter, TSServerEndPoint, TSServerRequestHooks } from "./tsserver_endpoints";
 import { TSStaticResource, TSStaticWebsite } from "./tsserver_websites";
 import { TSURL } from "./tsurl";
-import { Nullable, StringDictionary, TIMER_MAX_DELAY, TSDataLike, TSDictionary, uint, uint16, UINT16_MAX } from "./types";
 import { $insp, $logterm } from "./utils";
 import { $yaml } from "./yaml";
 
@@ -28,7 +33,8 @@ import { $yaml } from "./yaml";
  * key and certificate in TSServerOptions
  */
 
-export type TSServerLogger = (type:TSServerLogType, messages:string, server?: TSServer, req?: http.IncomingMessage) => Promise<void> ;
+export { TSServerLogType } ;
+export type { TSServerLogger } ;
 
 export enum TSServerLogLevel {
     None = 0,
@@ -38,18 +44,11 @@ export enum TSServerLogLevel {
     Developer = 4
 }
 
-export enum TSServerLogType {
-    Developer = 'Dev',
-    Log       = 'Info',
-    Warning   = 'Warning',
-    Error     = 'Error'
-} ;
-
 export interface TSServerOptions {
-    host?:string ;
-    port?:uint16 ;
-    rootPath?:string ; // set that path to a real page if you want to have an available root page. Must be absolute
-    webSites?:TSDictionary<TSWebSiteDefinition|string> ; // [starting path] => folders
+    host?:string|null ;
+    port?:uint16|null ;
+    rootPath?:string|null ; // set that path to a real page if you want to have an available root page. Must be absolute
+    webSites?:TSDictionary<TSWebSiteDefinition|string>|null ; // [starting path] => folders
     key?:TSDataLike | null ;
     certificate?:TSDataLike | null ;
     certificateAuthority?:TSDataLike | null ;
@@ -65,10 +64,10 @@ export interface TSServerOptions {
     after?:TSServerAfterHook | TSServerAfterHook[] | null ;    // global after hooks of all the end points (see TSServerAfterHook)
     openAPI?:TSServerOpenAPIOptions | null ; // if set, GET on openAPI.path (default '/openapi.json') returns the OpenAPI 3.1 document of the end points, in YAML with a '.yaml' extension (default '/openapi.yaml')
     log?: {
-        logger?: TSServerLogger;
-        level?: TSServerLogLevel;
-        sensitiveHeaders?: TSHeaderName[];
-    };
+        logger?: TSServerLogger | null ;
+        level?: TSServerLogLevel | null ;
+        sensitiveHeaders?: (TSHeaderName | (string & {}))[] | null ; // default is ['authorization', 'proxy-authorization', 'cookie'], [] masks nothing
+    } | null ;
 }
 
 type KnownKeys<T> = keyof {
@@ -133,6 +132,7 @@ type TSHeaderName = KnownKeys<http.IncomingHttpHeaders>;
 export class TSServer {
     private static __server:TSServer|undefined = undefined ;
     private static readonly SENSITIVE_HEADER_REPLACED_VALUE = "xxxx";
+    private static readonly DEFAULT_SENSITIVE_HEADERS = ['authorization', 'proxy-authorization', 'cookie'] ;
     private static readonly DEFAULT_CLOSE_TIMEOUT = 15000 ;
     private static readonly DEFAULT_MAX_PREFLIGHT_RESPONSES = 10000 ;
     private static readonly __methodColors:{[key in Verb]:string} = { GET:'&j', POST:'&u', PUT:'&v', DELETE:'&r', PATCH:'&o' }
@@ -159,7 +159,7 @@ export class TSServer {
     // path and origin => preflight response, until its Access-Control-Max-Age. The keys come from the clients:
     // the number of kept responses is limited
     private readonly _preflightResponseCache:TSCache<string, TSPreflightResponse> ;
-    private readonly _sensitiveHeaders: TSHeaderName[];
+    private readonly _sensitiveHeaders: string[] ; // trimmed and lower-cased, like the keys of req.headers
     private readonly _hooks:TSServerRequestHooks ;
     private readonly _openAPIDocuments:Map<string, [string, string]> ; // lowercased path -> [content type, document], empty if there's no OpenAPI document
     private _terminating:boolean = false ;
@@ -240,7 +240,7 @@ export class TSServer {
         this._logWarnings = ll >= TSServerLogLevel.Warnings ;
         this._logInfo = ll >= TSServerLogLevel.Infos ;
         this._developerMode = ll === TSServerLogLevel.Developer ;
-        this._sensitiveHeaders = $value(opts.log?.sensitiveHeaders, []);
+        this._sensitiveHeaders = _sensitiveHeaders($value(opts.log?.sensitiveHeaders, TSServer.DEFAULT_SENSITIVE_HEADERS)) ;
         this.isHTTPs = $length(opts.key) > 0 && $length(opts.certificate) > 0 ;
         this._serverOptions = _internalServerOptions(opts, this.isHTTPs) ;
 
@@ -253,7 +253,7 @@ export class TSServer {
 
         // first construct the static websites architecture (only if we're not inside a browser), then the dynamic endpoints
         this._sites = _staticWebsites(endPoints, opts) ;
-        this._endPoints = $keys(endPoints).map(path => new TSServerEndPoint(path as string, endPoints[path], this._logger)) ;
+        this._endPoints = $keys(endPoints).map(path => new TSServerEndPoint(path as string, endPoints[path])) ;
         this._router = new TSEndPointRouter(this._endPoints) ;
         this._openAPIDocuments = _openAPI(endPoints, opts) ; // generated once, at start
 
@@ -267,7 +267,8 @@ export class TSServer {
             before:__serverHooks('TSServer.constructor(): option before', opts.before),
             after:__serverHooks('TSServer.constructor(): option after', opts.after),
             sendError:(e, req, res) => this._sendError(e, req, res),
-            logError:async (message, req) => { if (this._logErrors) { await this._logger(TSServerLogType.Error, message, this, req) ; } }
+            logError:async (message, req) => { if (this._logErrors) { await this._logger(TSServerLogType.Error, message, this, req) ; } },
+            logDeveloper:(message, req) => this._logger(TSServerLogType.Developer, message, this, req)
         } ;
         TSServer.setClearCachesInterval(opts?.clearCacheInterval) ;
     }
@@ -617,7 +618,7 @@ function _openAPI(endPoints:TSDictionary<TSEndpointsDefinition>, opts:TSServerOp
     if (path.length < 2 || !path.startsWith('/')) { 
         TSError.throw(`TSServer.constructor(): bad openAPI path '${path}'`, { openAPI:o }) ; 
     }
-    const doc = $openAPIDocument(endPoints, o.info, { servers:o.servers }) ;
+    const doc = $openAPIDocument(endPoints, o.info, { servers:o.servers, schemas:o.schemas, refThreshold:o.refThreshold, genericProperties:o.genericProperties }) ;
     const jsonPath = path.toLowerCase() ;
     return new Map([
         [jsonPath, ['application/json', JSON.stringify(doc, undefined, 2)]],
@@ -629,6 +630,11 @@ function _preflightController(opts:TSServerOptions):TSPreflightController {
     if (!$ok(opts.preflightController) || opts.preflightController === 'default') { return _defaultPreflightController ; }
     if (opts.preflightController === 'permisive') { return _permisivePreflightController ; }
     return opts.preflightController ;
+}
+
+// the sensitive header names as the keys of req.headers (trimmed and lower-cased), without the empty ones
+function _sensitiveHeaders(names:string[]):string[] {
+    return names.map(n => $ftrim(n).toLowerCase()).filter(n => n.length > 0) ;
 }
 
 // decodes the valid percent-encoded sequences of a path. An encoded '/' stays encoded, so it cannot 
@@ -668,7 +674,7 @@ const __TSServerlogHeaders:StringDictionary = {
     'Error':    "&R&w  ERROR  "
 } ;
 
-function _normalizePreflightResponse(r:TSPreflightResponse, verbSet:Set<string>):Required<TSPreflightResponse> {
+function _normalizePreflightResponse(r:TSPreflightResponse, verbSet:Set<string>):{ [K in keyof TSPreflightResponse]-?: NonNullable<TSPreflightResponse[K]> } {
     let origin = $ftrim(r.allowedOrigin) ; if (!origin.length) { origin = '*' ; }
     let timeout = $unsigned(r.timeout) ;
     if (!timeout || timeout > 86400) { timeout = 86400 as uint ; }   // one day max

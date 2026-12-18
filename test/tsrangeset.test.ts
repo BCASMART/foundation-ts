@@ -323,6 +323,7 @@ TSTest.group("TSRangeSet isEqual / compare", async (group) => {
         t.expect4(RS.compare("x")).is(undefined) ;
         t.expect5(RS.compare(new TSRange(100, 5))).is(Ascending) ;
         t.expect6(RS.compare(new TSRange(-10, 3))).is(Descending) ;
+        t.expect7([new TSRange(100, 5).compare(RS), new TSRange(-10, 3).compare(RS), new TSRange(5, 10).compare(RS)]).is([Descending, Ascending, undefined]) ;
     }) ;
 }),
 

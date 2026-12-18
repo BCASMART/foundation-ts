@@ -1,15 +1,20 @@
 
 import * as nodeBuffer from 'buffer' ; // NOSONAR: no 'node:' prefix for webpack 5
-import { $lse, $toint } from './commons';
+
+import { Bytes, Nullable, StringEncoding, TSDataLike, UINT16_MAX, uint8 } from './types';
+
+// core imports
+import { $lse, $toint } from './numbercore';
 import { $count, $encoding, $inbrowser, $isproperty, $ok, $strlen, $value } from './core';
-import { $arrayFromBytes, $bufferFromBytes, $encodeBase64URL, $uint8ArrayFromBytes, __base64InvalidIndex, __bufferFromBytes, __decodeBase64, __hexaFirst, __hexaLast, __hexaToBuffer, __bytesFromDataLike, __uncheckedBytesFromDataLike } from './data';
-import { __checkBytes, __checkedByte } from './bytescheck';
+import { __base64InvalidIndex, __bufferFromBytes, __checkBytes, __checkedByte, __decodeBase64 } from './bytescore';
 import { FoundationEncodingsAliases } from './string_tables';
 import { $freeze } from './object';
+import { TSError } from './tserrors';
+
+// other foundation imports
+import { $arrayFromBytes, $bufferFromBytes, $encodeBase64URL, $uint8ArrayFromBytes, __hexaFirst, __hexaLast, __hexaToBuffer, __bytesFromDataLike, __uncheckedBytesFromDataLike } from './data';
 import TSCharsetDefinitions from './tscharsets.json' ;
 import { TSData } from './tsdata';
-import { TSError } from './tserrors';
-import { Bytes, Nullable, StringEncoding, TSDataLike, UINT16_MAX, uint8 } from './types';
 
 export type EncodingOrCharset = StringEncoding|TSCharset ;
 

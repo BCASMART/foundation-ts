@@ -1,16 +1,20 @@
 import { inspect } from "util";  // NOSONAR: no 'node:' prefix for webpack 5
 import { Stream } from "stream"; // NOSONAR: no 'node:' prefix for webpack 5
 
-import { $tounsigned } from "./commons";
-import { $count, $defined, $isarray, $isfunction, $isint, $issafekey, $isstring, $length, $ok, $strlen } from "./core";
-import { $HTML, $normspaces } from "./strings";
-import { __hex2, __hex8, FoundationHTMLEncoding } from "./string_tables";
 import { Nullable, TIMER_MAX_DELAY, TSDataLike, uint } from './types';
+
+// core imports
+import { $tounsigned } from "./numbercore";
+import { $count, $defined, $isarray, $isfunction, $isint, $issafekey, $isstring, $length, $ok, $strlen } from "./core";
+import { $HTML, $normspaces } from "./stringcore";
+import { __hex2, __hex8, FoundationHTMLEncoding } from "./string_tables";
+import { __unit } from "./unitcore";
+import * as __core from "./core";
+
+// other foundation imports
 import { __bytesFromDataLike } from "./data";
 import { TSError } from "./tserrors";
 import { TSCharset } from "./tscharset";
-import { __unit } from "./unitcore";
-import * as __core from "./core";
 
 // module-local aliases of core helpers used in this file: direct bindings instead of
 // `(0, exports.$x)(…)` loads through the re-exports below (hot paths)
@@ -107,6 +111,49 @@ export async function $pmap<T, R>(items:Nullable<Iterable<T>>, fn:(item:T, index
     for (let w = 0 ; w < concurrency && !done && !failed ; w++) { workers.push(worker()) ; }
     await Promise.all(workers) ;
     return results ;
+}
+
+/**
+ * A function which runs the calls of fn one at a time: each call starts when the previous one is settled
+ * (fulfilled or rejected) and returns a promise of the result of fn. A rejection (or a synchronous throw)
+ * of a call rejects its promise without blocking the next calls. Each returned function has its own queue.
+ *
+ *      const save = $exclusive(async (doc:Doc) => writeDoc(doc)) ;  // the writings never overlap
+ */
+export function $exclusive<F extends (...args:any[]) => any>(fn:F):(...args:Parameters<F>) => Promise<Awaited<ReturnType<F>>> {
+    let last:Promise<any> = Promise.resolve() ;
+    return function(this:any, ...args:any[]) {
+        const p = last.then(() => fn.apply(this, args)) ;
+        last = p.then($noop, $noop) ;
+        return p ;
+    } ;
+}
+
+export interface TSSingleFlightOptions {
+    key?:((...args:any[]) => any)|null ; // The key of the arguments (default: the first argument)
+}
+
+/**
+ * A function whose simultaneous calls with the same key (by default the first argument) share the same
+ * pending promise returned by fn. The promise is forgotten as soon as it is settled (fulfilled or rejected):
+ * the next call runs fn again. A result of fn which is not a promise is returned as it is (no sharing).
+ *
+ *      const load = $singleflight((id:string) => fetchUser(id)) ;  // one request at a time for an id
+ */
+export function $singleflight<F extends (...args:any[]) => any>(fn:F, opts?:Nullable<TSSingleFlightOptions>):F {
+    const pending = new Map<any, any>() ;
+    const keyOf = $isfunction(opts?.key) ? opts!.key! : (...args:any[]) => args[0] ;
+    return function(this:any, ...args:any[]) {
+        const key = keyOf(...args) ;
+        let p = pending.get(key) ;
+        if (p !== undefined) { return p ; }
+        p = fn.apply(this, args) ;
+        if (!$ok(p) || !$isfunction(p.then)) { return p ; }
+        pending.set(key, p) ;
+        const forget = () => { if (pending.get(key) === p) { pending.delete(key) ; } } ;
+        p.then(forget, forget) ;
+        return p ;
+    } as F ;
 }
 
 export async function $readStreamBuffer(stream:Nullable<Stream>):Promise<Buffer|null> {

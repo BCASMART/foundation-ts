@@ -879,6 +879,50 @@ export const mutableDataGroups = [
             t.expect7(() => d.isEqual([1, 2, 256])).toThrow((err:any) => err instanceof TSError) ;
             t.expect8(() => d.compare([1, 2.5])).toThrow((err:any) => err instanceof TSError) ;
         }) ;
-    })
-] ;
+    }),
+    TSTest.group("TSData — appendBytes() and appendData() fast path (1.8.16)", async (group) => {
+        const pattern = (n:number, k:number) => Uint8Array.from({ length:n }, (_, i) => (i * 7 + k) & 255) ;
 
+        group.unary("whole Uint8Array and Buffer sources of every small size, growth included", async (t) => {
+            const d = new TSData(4) ;
+            const ref:number[] = [] ;
+            for (let n = 0 ; n <= 40 ; n++) {
+                const u = pattern(n, n) ;
+                if (n % 2) { d.appendBytes(u) ; } else { d.appendData(Buffer.from(u)) ; }
+                ref.push(...u) ;
+            }
+            t.expect0(d.length).is(ref.length) ;
+            t.expect1([...d.mutableBuffer]).is(ref) ;
+            t.expect2(d.capacity >= d.length).OK() ;
+        }) ;
+
+        group.unary("subarrays, start and end, views on the data itself", async (t) => {
+            const big = pattern(100, 3) ;
+            const d = new TSData() ;
+            d.appendBytes(big.subarray(10, 60)) ;                  // a view on another buffer, at an offset
+            t.expect0([...d.mutableBuffer]).is([...big.subarray(10, 60)]) ;
+            d.appendBytes(big, 5, 8) ;                             // start and end: general path
+            t.expect1([...d.mutableBuffer.subarray(50)]).is([...big.subarray(5, 8)]) ;
+            const before = [...d.mutableBuffer] ;
+            d.appendBytes(d.mutableBuffer) ;                       // the data itself: copied before being appended
+            t.expect2([...d.mutableBuffer]).is([...before, ...before]) ;
+            d.appendData(d.mutableBuffer.subarray(0, 2)) ;
+            t.expect3([...d.mutableBuffer.subarray(d.length - 2)]).is(before.slice(0, 2)) ;
+            const n = d.length ;
+            t.expect4(d.appendBytes(new Uint8Array(0))).is(d) ;
+            t.expect5(d.appendBytes(null)).is(d) ;
+            t.expect6(d.length).is(n) ;
+        }) ;
+
+        group.unary("the mutableBuffer view follows the appended bytes", async (t) => {
+            const d = new TSData(64) ;
+            d.appendBytes(Uint8Array.from([1, 2])) ;
+            t.expect0([...d.mutableBuffer]).is([1, 2]) ;
+            d.appendBytes(Uint8Array.from([3])) ;
+            t.expect1([...d.mutableBuffer]).is([1, 2, 3]) ;
+            d.appendBytes(pattern(33, 0)) ;                        // > 32 bytes: set()
+            t.expect2(d.length).is(36) ;
+            t.expect3(d.mutableBuffer[3]).is(0) ;
+        }) ;
+    }),
+] ;

@@ -147,6 +147,8 @@ const _phoneGroup = TSTest.group("TSPhoneNumber class ", async (group) => {
 
         const ex = TSPhoneNumber.exampleNumber(TSCountry.country('FR')) ;
         t.expectB(ex === null || ex instanceof TSPhoneNumber).true() ; // generator runs; result may be null
+        const u = new TSPhoneNumber(p.number, p.country, null) ; // null is undetermined, like undefined
+        t.expectC([u.isUndeterminedNumber, u.isLandLineNumber, u.isMobileNumber]).is([true, false, false]) ;
     }) ;
 
     group.unary('$phoneFromString() refuses misplaced separators and parentheses', async (t) => {

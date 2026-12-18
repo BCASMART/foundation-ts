@@ -1,10 +1,14 @@
 import { Comparison, Nullable, Same, UINT_MIN, uint, TSDictionary } from "./types";
-import { $string } from "./commons";
+
+// core imports
+import { $string } from "./stringcore";
 import { $issafekey, $ok, $strlen } from "./core";
+import { $declareAccessor, $declareMethods } from "./object";
+
+// other foundation imports
 import { $mapequal, $setequal } from "./compare";
 import { __mapFusionEnumeration, __setFusionEnumeration, TSFusionEnumeration } from "./tsfusionnode";
 import { TSObject } from "./tsobject";
-import { $declareAccessor, $declareMethods } from "./object";
 
 // $mapset() function was similar to $mapset(<iterable>,...) in array.ts. 
 // name change was mandatory this function, so it goes to $setmap() which

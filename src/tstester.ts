@@ -1,10 +1,16 @@
-import { $isdataobject, $isdate, $isemail, $isipaddress, $isipv4, $isipv6, $isphonenumber, $isurl, $isuuid, $keys, $string } from "./commons";
-import { $count, $defined, $fpad4, $isarray, $isbool, $isfunction, $isint, $isiterable, $isnumber, $isobject, $isstring, $isunsigned, $length, $ok, $strlen } from "./core";
+import { Ascending, Descending, Nullable, Same, TSDictionary } from "./types";
+
+// core imports
+import { $string } from "./stringcore";
+import { $fpad4 } from "./numbercore";
+import { $count, $defined, $isarray, $isbool, $isfunction, $isint, $isiterable, $isnumber, $isobject, $isstring, $isunsigned, $length, $ok, $strlen, $isipaddress, $isipv4, $isipv6, $keys } from "./core";
+
+// other foundation imports
+import { $isdataobject, $isdate, $isemail, $isphonenumber, $isurl, $isuuid } from "./commons";
 import { $compare, $equal, $unorderedEqual } from "./compare";
 import { TSRange } from "./tsrange";
 import { TSRangeSet } from "./tsrangeset";
 import { TSInterval } from './tsinterval'
-import { Ascending, Descending, Nullable, Same, TSDictionary } from "./types";
 import { $inspect, $logterm, $term, $writeterm, $mark, $ellapsed } from "./utils";
 import { TSList } from "./tslist";
 import { $left } from "./strings";
@@ -18,26 +24,26 @@ const noopTest:testFN = async (_:TSGenericTest):Promise<void> => {}
 const PADN = 5 ;
 
 export interface TSTesterGlobalOptions {
-    stopOnFirstFail?:boolean ;
-    silent?:boolean ;
+    stopOnFirstFail?:boolean | null ;
+    silent?:boolean | null ;
 }
 
 export interface TSTesterOptions {
-    focusNames?:string[] ;
-    clearScreen?:boolean ;
-    listTests?:boolean ;
-    stopItCallback?:(tester:TSTester) => Promise<void>
+    focusNames?:string[] | null ;
+    clearScreen?:boolean | null ;
+    listTests?:boolean | null ;
+    stopItCallback?:((tester:TSTester) => Promise<void>) | null ;
 }
 
 export interface TSTesterResult {
-    groups:number ;         // number of groups actually run
-    passed:number ;         // groups with no failed expectation
-    silent:number ;         // passed groups run in silent mode
-    failed:number ;         // groups with at least one failed expectation
-    expectations:number ;   // total expectations evaluated
-    failures:number ;       // total failed expectations
-    stopped:boolean ;       // run interrupted by stopOnFirstFail or by TSUnaryTest.stop()
-    stopReason?:string ;    // the reason given to TSUnaryTest.stop() when it did interrupt the run
+    groups:number ;             // number of groups actually run
+    passed:number ;             // groups with no failed expectation
+    silent:number ;             // passed groups run in silent mode
+    failed:number ;             // groups with at least one failed expectation
+    expectations:number ;       // total expectations evaluated
+    failures:number ;           // total failed expectations
+    stopped:boolean ;           // run interrupted by stopOnFirstFail or by TSUnaryTest.stop()
+    stopReason?:string ;   // the reason given to TSUnaryTest.stop() when it did interrupt the run
 }
 
 const _emptyTesterResult:TSTesterResult = { groups:0, passed:0, silent:0, failed:0, expectations:0, failures:0, stopped:false } ;
@@ -50,7 +56,8 @@ export class TSTester {
     public desc:string ;
 
     public static group(s:string, f:groupFN, opts?:TSGenericTestOptions) {
-        return new TSTestGroup(s, f, { ...TSTester.globalOptions, ...opts }) ;
+        const g = TSTester.globalOptions ;
+        return new TSTestGroup(s, f, { ...g, ...opts, stopOnFirstFail:opts?.stopOnFirstFail ?? g.stopOnFirstFail, silent:opts?.silent ?? g.silent }) ;
     }
 
     public constructor(s:string) {
@@ -59,7 +66,7 @@ export class TSTester {
     }
     
     public addGroup(s:string, f:groupFN, name?:Nullable<string>, opts?:TSGenericTestOptions)
-    { this.addGroups([TSTester.group(s,f, { ...TSTester.globalOptions, ...opts })], name) ; }
+    { this.addGroups([TSTester.group(s, f, opts)], name) ; }
 
     public addGroups(grps:TSTestGroup|TSTestGroup[], name?:Nullable<string>) {
         const hasName = $strlen(name) > 0 ;
@@ -78,7 +85,7 @@ export class TSTester {
     public get names():string[] { return Array.from(this._names) ; }
     public containsName(s:Nullable<string>) { return $strlen(s) ? this._names.has(s!) : false ; }
 
-    public async dumpGroupsList(clearScreen:boolean = false) {
+    public async dumpGroupsList(clearScreen:Nullable<boolean> = false) {
         const n = $count(this.groups) ;
         if (n > 0) {
             this.log(`${clearScreen?'&Z':''}&eTSTester will now list &Y&k ${this.desc} &0&e :`) ;
@@ -171,9 +178,9 @@ export class TSTester {
 export { TSTester as TSTest }
 
 export interface TSGenericTestOptions extends TSTesterGlobalOptions {
-    focus?:boolean ;
-    focusGroup?:boolean ;
-    name?:string ;
+    focus?:boolean | null ;
+    focusGroup?:boolean | null ;
+    name?:string | null ;
 }
 
 export abstract class TSGenericTest {

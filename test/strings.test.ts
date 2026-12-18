@@ -399,8 +399,23 @@ export const stringGroups = [
             t.expectD($right('😀'+lo, 2)).is('😀'+lo) ;
         }) ;
 
-    })
+    }),
+    TSTest.group("$normspaces() already normalized strings (1.8.16)", async (group) => {
+        group.unary("isolated spaces: the string is kept, any other whitespace is normalized", async (t) => {
+            t.expect0($normspaces('a b c')).is('a b c') ;
+            t.expect1($normspaces('  Hélène  Dupont ')).is('Hélène Dupont') ;
+            t.expect2($normspaces('a\u00a0b')).is('a b') ;
+            t.expect3($normspaces('a \tb')).is('a b') ;
+            t.expect4($normspaces('a\nb')).is('a b') ;
+            t.expect5($normspaces('a\nb', { strict:true })).is('a\nb') ;            // a new line is not a strict whitespace
+            t.expect6($normspaces('a \n b', { strict:true })).is('a \n b') ;
+            t.expect7($normspaces('a  \n b', { strict:true })).is('a \n b') ;
+            t.expect8($normspaces('a b', { replacer:'_' })).is('a_b') ;
+            t.expect9($normspaces('a b', { replacer:'' })).is('ab') ;
+            t.expectA($normspaces('a\u3000b\uFEFFc')).is('a b c') ;
+            t.expectB($normspaces('😀 é~\u007f')).is('😀 é~\u007f') ;
+            t.expectC($normspaces(null)).is('') ;
+            t.expectD($normspaces(' \u2028 ')).is('') ;
+        }) ;
+    }),
 ] ;
-
-
-

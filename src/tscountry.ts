@@ -1,13 +1,18 @@
-import { $count, $fpad3, $ftrim, $ok, $strlen, $value, $valueornull } from './core';
-import { $continentName, $language, Locales, TSDefaults } from './tsdefaults';
-import { TSClone, TSLeafInspect, TSObject } from './tsobject';
-import { Comparison, continent, Countries, country, currency, language, Languages, Nullable, Same, StringTranslation } from './types';
-import countriesList from './countries.json'
-import { $compare } from './compare';
-import { $ascii } from './strings';
-import { PhonePlan, PhonePlanInfo } from './tsphonenumber';
+import { Ascending, Comparison, continent, Countries, country, currency, language, Languages, NonNullFields, Nullable, Same, Descending, StringTranslation } from './types';
+
+// core imports
+import { $count, $ftrim, $ok, $strlen, $value, $valueornull } from './core';
+import { $fpad3 } from './numbercore';
+import { $ascii } from './stringcore';
 import { TSError } from './tserrors';
 import { $deepFreeze, $freeze } from './object';
+
+// other foundation imports
+import { $continentName, $language, Locales, TSDefaults } from './tsdefaults';
+import { TSClone, TSLeafInspect, TSObject } from './tsobject';
+import { PhonePlan, PhonePlanInfo } from './tsphonenumber';
+
+import countriesList from './countries.json'
 
 /**
  *  WARNING ABOUT countries.json
@@ -32,7 +37,7 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     private static __countriesNumericMap:Map<number, country> ;
     private static __countries:TSCountry[] ;
     private static __dialCodeMap:Map<string, Array<TSCountry>> ;
-    private static readonly __EULocale:Locales = {
+    private static readonly __EULocale:NonNullFields<Locales> = {
         language:Languages.en,
         names: { fr: "anglais", en: "english", de: "Englisch", it: "inglese", es: "inglés", pt: "inglês", nl:"Engels", el:"αγγλικά" },
         months:["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
@@ -71,13 +76,13 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
     public readonly EEC:boolean;
     public readonly phonePlan:PhonePlan ;
     public readonly currency: currency;
-    public readonly locales:Locales;
+    public readonly locales:NonNullFields<Locales>;
     
     private readonly _vatValidator?:VATNumberValidator ;
 
     private readonly _state?: country ;
     
-    private constructor(info:CountryInfo, locales:Locales, nativeLanguage:Nullable<language>) {
+    private constructor(info:CountryInfo, locales:NonNullFields<Locales>, nativeLanguage:Nullable<language>) {
         this.continent = info.continent ;
         this.alpha2Code = info.alpha2Code ;
         this.alpha3Code = info.alpha3Code ;
@@ -102,7 +107,8 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
             TSError.throw(`"TSCountry.constructor: country ${this.alpha2Code} has no valid phone plan regex defined`) ;
         }
         this.currency = info.currency ;
-        this.locales = $ok(info.specificLocales) ? {... locales, ...info.specificLocales!} : {... locales} ;
+        const specificLocales = Object.entries($value(info.specificLocales, {})).filter(([, v]) => $ok(v)) ;
+        this.locales = { ...locales, ...Object.fromEntries(specificLocales) } ;
         this.nativeLanguage = $value(nativeLanguage, $count(this.spokenLanguages) > 0 ? this.spokenLanguages[0] : this.locales.language) ;
         this._state = info.state ;
         this._vatValidator = TSCountry.CountriesVATInfo[info.alpha2Code] ;
@@ -119,7 +125,7 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
      * Any other call cannot alter the tables: when they are not loaded yet, it loads them through
      * TSDefaults.defaults() (ignoring its arguments), otherwise it does nothing.
      */
-    public static __loadCountries(localesMap:Map<string, Locales>, managedLanguages:language[]):void {
+    public static __loadCountries(localesMap:Map<string, NonNullFields<Locales>>, managedLanguages:language[]):void {
         if ($ok(TSCountry.__countriesMap)) { return ; }
         if (!TSDefaults.__isLoadingCountries) { TSDefaults.defaults() ; return ; }
         TSCountry.__countriesMap = new Map<string, TSCountry>() ;
@@ -257,7 +263,11 @@ export class TSCountry implements TSObject, TSLeafInspect, TSClone<TSCountry> {
 	public isEqual(other:any): boolean { return this === other ; }
     public compare(other:any): Comparison {
         if (this === other) { return Same ;}
-        if (other instanceof TSCountry) { return $compare(this.alpha2Code, other.alpha2Code) ; }
+        if (other instanceof TSCountry) {
+            const a = this.alpha2Code, b = other.alpha2Code ;
+            if (a === b) { return Same ; }
+            return a < b ? Ascending : Descending ;
+        }
         return undefined ;
     }
     // ============ TSLeafInspect conformance =============== 

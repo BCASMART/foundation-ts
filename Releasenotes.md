@@ -2,6 +2,76 @@
 
 Prior to version 1.6, foundation-ts release notes where included in commit contents. For better assessement of what was changed, from now on, we will maintain this release notes file.
 
+## version 1.8.16
+
+The import cycles in foundation-ts are reduced from [23, 2, 2] modules to three small cycles of [4, 3, 2] modules (issue #14). Test coverage stays very high (99.39% of statements, 95.67% of branches, 99.08% of functions). This version is also the first one to be fully compatible with Quick-JS (issue #22).
+
+#### Breaking changes
+
+- `Resp.Processing` is now 102 (it was 103, which is `Resp.EarlyHints`). Issue #19.
+- `new TSServerEndPoint()` no longer takes a logger: its developer messages go to the `TSServer` logger 
+  (issue #13). This already was an internal constructor, so it should not change `foundation-ts` usage.
+
+#### What's new ?
+
+- New `$sealedEncrypt()` / `$sealedDecrypt()`: AES-CBC encryption authenticated by HMAC-SHA256 (any modification gives `null`when decrypting). Issue #21.
+- New `_dropsUncheckedItems` field for `TSParser` object nodes (issue #18): 
+  - the non described items are accepted by the validation, then removed from the results of `interpret()`, `parse()`, `encode()` and `stringify()`. 
+  - It wins over `_acceptsUncheckedItems` and the `acceptsUncheckedItems` option, and cannot be set for a dictionary node. 
+- In `$jsonSchema()`, `additionalProperties` is now `true` for the accepted values and `false` with the `output` option (issue #20).
+- New `$version2number()` function (issue #15) converts a version string (`'1.2.3'`, `'v1.10.0-beta.2'`, `'Build 1.3.4'`…) into a comparable number: 
+  - The major, minor and patch components must be < 10000, 
+  - the pre-release tags are ordered `alpha` < `beta` < `rc` < final version (other tags like `dev` come first), and an invalid version gives 0. 
+  - After a space, only the whole words `alpha`, `beta` and `rc` are pre-release tags (`'1.2.3 beta 2'`, `'1.2.3 RC1'`); the short forms `a` and `b` must be attached or follow `-` or `.` (`'1.2.3b2'`). 
+  - A build number (`'+45'`, `'build 45'`, `'(build 45)'`…) is ignored by `$version2number()` (semver rule). 
+- New `$versioncompare()` function (issue #15) compares two versions strings including their build numbers when the versions are the same (`'1.2.3 build 45'` < `'1.2.3 build 86'`).
+- New `excludesAmbiguous` option for `$password()`: no more amgiguous characters `l`, `I`, `o`, `O`, `0` or `1`. Second part of issue #17.
+- New `$uint8ArrayFromStringOrDataLike()`: a string (converted with a charset, binary by default) or a data-like as an `Uint8Array`.
+- New decorators (issue #16):
+  - `@TSLazy` getter decorator: the getter is computed once, then kept as an own property of the instance.
+  - `@TSBound` method decorator: `obj.method` is always the same function bound to `obj`.
+  - `@TSMemoize` decorator (a `$memoize()` cache per instance, per class or shared) with `$memoized()` and `$clearmemo()`.
+  - `@TSExclusive` decorator: the calls run one at a time (one queue per instance for the decorator). Uses new `$exclusive()` function.
+  - `@TSSingleFlight` decorator: simultaneous calls with the same key share the same pending promise. Uses new `$singleflight()` function. 
+  - New `slowerThan` option for `@TSTrace` decorator: only the calls lasting at least `slowerThan` ms 
+    (and the errors) are traced.
+- New `NonNullFields<T>` type: the fields of `T` without `null`.
+
+#### What's updated ?
+
+- new `Resp.FailedDependency` (`[424]` issue #19). 
+- `Resp.SwitchProxy` and `Resp.MethodFailure` are deprecated (issue #19).
+- `TSCache`: the `ttlOf` option is renamed `ttlFromValue` (`ttlOf` is kept as a deprecated alias).
+- `$jsonSchema()` and `$openAPIDocument()` now factorize the repeated schemas in `$defs` / `components/schemas` (`$ref`), named after the properties and paths (`Company`, `CompanySummary`, `TSCountry`…); new `refThreshold`, `schemas` (named types) and `genericProperties` options (issue #20).
+- `TSServer`: `log.sensitiveHeaders` accepts any header name and masks. `authorization`, `proxy-authorization` and `cookie` are sensitive headers by default (issue #12).
+- Performance upgrades:
+
+  - `$isostring2components()` and all functions dependending on it: 6 to 25 times faster.
+
+  - `SHA-224` and `SHA-256` in pure TypeScript functions (for browsers and QuickJS) are now 3.5+ times faster.
+
+  - `SHA-3` in pure TypeScript: about 1.9 times faster.
+
+  - `SHA-1` in pure TypeScript (for browsers and QuickJS) is now about 5 times faster.
+
+  - `TSData.appendBytes()` and `appendData()` with a whole `Uint8Array`/ `Buffer` are now 2 to 7 times faster.
+
+  - `$normspaces()`: about 2 times faster on an already normalized string.
+- Internal organization (issue #14):
+
+  - New leaf modules `stringcore.ts`, `numbercore.ts` and `bytescore.ts`: they only import `types`, `string_tables`, `tserrors` and other `*core` modules, without any cycle between them. The basic string, number and base64 functions they contain are still exported under the same names by their usual modules (`commons`, `strings`, `number`, `data`…) and by the index.
+  - `envcore.ts` is now a real leaf module: it only parses text. `$env()` (in `env.ts`) keeps the same signature and behaviour (strings or bytes, debug messages).
+  - Some functions moved to a `*core` module are now declared as `const` instead of `function` in the `.d.ts` files; they are the same functions.
+  - New `npm run verify-cores` script, which checks that every `src/*core.ts` module is a leaf module.
+
+#### Corrections
+
+- `$password()` drew its characters unevenly. Issue #17. Fixed.
+- `$memoize()`: for a promise, `ttlFromValue()` now receives its resolved value (it received the promise).
+- `TSServer`: the developer messages of the end points are given to the logger with their server (issue #13).
+
+<hr/>
+
 ## version 1.8.15
 
 Coverage is now **99.41%**.
@@ -13,7 +83,7 @@ Coverage is now **99.41%**.
 - `ascii` charset: characters above U+007F are now dropped when encoding (they gave latin1 bytes); the hash functions throw instead (see below).
 - `$hash()`, `$hmac()`, `$crc16()`, `$crc32()` (and variants), `$encrypt()` / `$decrypt()` (text and key) throw a `TSError` on a string character their encoding cannot hold (it was silently truncated or dropped).
 - `$decrypt()` returns `null` when the decrypted bytes are not a valid text in the requested encoding.
-- `hex` / `base64` decoding (charsets, `$decodeBase64()`…) throws a `TSError` on an invalid character (it was silently skipped or truncated); 
+- `hex` / `base64` decoding (charsets, `$decodeBase64()`…) throws a `TSError` on an invalid character (it was silently skipped or truncated);
 - hexadecimal leading and trailing white spaces are ignored.
 
 #### What's new ?
@@ -27,13 +97,11 @@ Coverage is now **99.41%**.
 - `TSServer` static websites answer conditional requests (`ETag`, `Last-Modified`, `If-None-Match`, `If-Modified-Since` -> 304) and send a `Cache-Control` header (new `cacheControl` website option, default `'no-cache'`).
 - `TSServer` middlewares: `before` / `after` hooks, global (server options) and per end point (`TSEndPoint`).
 - OpenAPI 3.1 generation: `$jsonSchema()` (TSParser nodes to JSON Schema 2020-12), `$openAPIDocument()` (`format`: object, JSON or YAML), `openAPI` server option serving `/openapi.json` and `/openapi.yaml`, new `TSEndPoint` documentation fields (`summary`, `description`, `tags`, `operationId`, `deprecated`).
-- New `$hmac()` (all hash methods, native or pure TypeScript, also `$slowhmac()`) 
+- New `$hmac()` (all hash methods, native or pure TypeScript, also `$slowhmac()`)
 - New `$timingSafeEqual()` which compares 2 values in constant time in order to mitigate the risk of giving information by measuring the time of a comparison.
 - `TSColor.fromString()` (and the `TSParser` `color` type) now read the CSS `rgb()`, `rgba()`, `hsl()` and `hsla()` notations (legacy and modern syntaxes).
 - New `TSColor.hsl(h, s, l, alpha?)` factory.
 - New `$yaml(value, { indent })` serializer (YAML 1.2 block style, JSON data model), eg. to write OpenAPI documents in YAML.
-
-
 
 #### What's updated ?
 

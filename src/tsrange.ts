@@ -1,10 +1,14 @@
-import { $hasproperties, $json, $toint, $tounsigned } from "./commons";
-import { $count, $isarray, $isint, $isnumber, $isunsigned, $ok } from "./core";
-import { TSDate } from "./tsdate";
 import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
-import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
-import { TSRangeSet } from "./tsrangeset";
+
+// core imports
+import { $toint, $tounsigned } from "./numbercore";
+import { $count, $isarray, $isint, $isnumber, $isunsigned, $ok, $hasproperties } from "./core";
 import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $json } from "./commons";
+import { TSDate } from "./tsdate";
+import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 
 export interface Interval {
 	range:TSRange ;
@@ -14,6 +18,14 @@ export interface Interval {
 }
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
+
+// the TSRangeSet class, registered by tsrangeset.ts when it is loaded, so that TSRange.compare() recognizes a
+// TSRangeSet (with instanceof) without importing tsrangeset.ts (import cycle). Before that, no TSRangeSet exists
+type RangeSetClass = abstract new (...args:never[]) => { readonly location:number ; readonly maxRange:number ; readonly hasSignificantRange:boolean } ;
+let rangeSetClass:RangeSetClass | undefined = undefined ;
+
+/** @internal — called once by tsrangeset.ts with the TSRangeSet class (see TSRange.compare()) */
+export function __registerTSRangeSetClass(c:RangeSetClass):void { rangeSetClass = c ; }
 
 export function TSBadRange():TSRange { return new TSRange(Number.NaN, 0) ; }
 export function TSEmptyRange():TSRange { return new TSRange(0, 0) ; }
@@ -208,7 +220,7 @@ export class TSRange implements TSObject, TSLeafInspect, TSClone<TSRange>, Inter
     }
     public compare(other:any) : Comparison {
         if (this.isEqual(other)) { return Same ; }
-        if ((other instanceof TSRange || other instanceof TSRangeSet) && this.hasSignificantRange && other.hasSignificantRange) {
+        if ((other instanceof TSRange || (rangeSetClass !== undefined && other instanceof rangeSetClass)) && this.hasSignificantRange && other.hasSignificantRange) {
             if (this.location >= other.maxRange) { return Descending ; }
             if (other.location >= this.maxRange) { return Ascending ;}
         }

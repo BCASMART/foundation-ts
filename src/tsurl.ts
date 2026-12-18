@@ -1,9 +1,12 @@
 import { Ascending, Comparison, Descending, Nullable, Same, url } from "./types";
-import { $isipv4, $isipv6 } from "./commons";
-import { $defined, $ftrim, $isstring, $ok, $value, __isURL } from "./core";
+
+// core imports
+import { $defined, $ftrim, $isstring, $ok, $value, __isURL, $isipv4, $isipv6 } from "./core";
 import { TSError } from "./tserrors";
-import { TSClone, TSObject } from "./tsobject";
 import { $declareMethods, $freeze } from "./object";
+
+// other foundation imports
+import { TSClone, TSObject } from "./tsobject";
 
 /**
  * Since this class is inspired by the node-url package by defunctzombie

@@ -1,5 +1,9 @@
-import { $string } from "./commons";
+import { Bytes, NormativeStringEncoding, Nullable, TSDataLike, TSDictionary, uint, uint8 } from "./types";
+
+// core imports
+import { $string } from "./stringcore";
 import { $capacityForCount, $defined, $ismethod, $isnumber, $length, $ok, $strlen } from "./core";
+// other foundation imports
 import { $equal } from "./compare";
 import { __uint8ArrayFromDataLike } from "./data";
 import { $charset, EncodingOrCharset, TSCharset } from "./tscharset";
@@ -7,7 +11,6 @@ import { TSData } from "./tsdata";
 import { TSDate } from "./tsdate";
 import { TSError } from "./tserrors";
 import { TSFusionContextType, TSFusionNodeType, TSFusionTreeNode } from "./tsfusionnode";
-import { Bytes, NormativeStringEncoding, Nullable, TSDataLike, TSDictionary, uint, uint8 } from "./types";
 import { $inspect, $jsonparse, $logterm } from "./utils";
 // install the extensions which the templates use by name ({{set.length}}, {{map.keysArray}}, {{s.sqlLike("A%")}}...)
 import "./mapset" ;
@@ -34,17 +37,17 @@ enum TSCharRole {
 } ;
 
 interface TSFusionTemplateOptions {
-    startingMark?:string ;
-    endingMark?:string ;
-    separator?:string ;
-    debugParsing?:boolean ;
-    procedures?:TSDictionary<TSFusionProcedure> ;
-    globalFunctions?:TSDictionary<Function> ;
+    startingMark?:string | null ;
+    endingMark?:string | null ;
+    separator?:string | null ;
+    debugParsing?:boolean | null ;
+    procedures?:TSDictionary<TSFusionProcedure> | null ;
+    globalFunctions?:TSDictionary<Function> | null ;
     addStandardGlobalFunctions?:boolean | null ;
 }
 
 export interface TSDataTemplateOptions extends TSFusionTemplateOptions {
-    encoding?:EncodingOrCharset ;
+    encoding?:EncodingOrCharset|null ;
 }
 
 const [TAB,  LF,   BS,   FF,   CR,   SPACE, EXCLAMATION_MARK, DOUBLE_QUOTE, SHARP, DOLLAR, QUOTE, LPAR, RPAR, ASTERISK, PLUS, COMMA, MINUS, DOT,  SLASH, ZERO, NINE, COLON, LT,   EQ,   GT,   QUESTION_MARK, AT,   A,    Uu,   Z,    BACKSLASH, UNDERSCORE, bu,   fu,   nu,   ru,   tu,   uu,   PIPE   ] = 

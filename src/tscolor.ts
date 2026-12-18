@@ -1,11 +1,16 @@
-import { $string, $keys } from "./commons";
-import { $ftrim, $isnumber, $isstring, $isunsigned, $ok, $round, $strlen } from "./core";
-import { __hex1, __hex2 } from "./string_tables";
-import { $equal, $numcompare } from "./compare";
-import { TSCache } from "./tscache";
-import { TSError } from "./tserrors";
-import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 import { Comparison, Nullable, Same, StringDictionary, uint, UINT32_MAX, uint8, UINT8_MAX, UINT8_MIN } from "./types";
+
+// core imports
+import { $string } from "./stringcore";
+import { $ftrim, $isnumber, $isstring, $isunsigned, $ok, $strlen, $keys, $numcompare } from "./core";
+import { $round } from "./numbercore";
+import { __hex1, __hex2 } from "./string_tables";
+import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $equal } from "./compare";
+import { TSCache } from "./tscache";
+import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
 import { $logheader, $logterm } from "./utils";
 
 /**

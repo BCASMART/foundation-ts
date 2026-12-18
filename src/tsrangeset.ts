@@ -1,8 +1,12 @@
+import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
+
+// core imports
 import { $count, $isarray, $isint, $isnumber, $ok } from "./core";
 import { TSError } from "./tserrors";
+
+// other foundation imports
 import { TSList, TSListConstructor, TSListNode } from "./tslist";
-import { $comformsToInterval, Interval, TSBadRange, TSRange } from "./tsrange";
-import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
+import { __registerTSRangeSetClass, $comformsToInterval, Interval, TSBadRange, TSRange } from "./tsrange";
 
 export type RangesLike = number|TSRange|Interval|TSRangeSet|number[] ;
 
@@ -335,6 +339,9 @@ export class TSRangeSet extends TSList<TSRange> implements Interval {
         return undefined ;
     }
 }
+
+// lets TSRange.compare() recognize a TSRangeSet (and its subclasses) without importing this module (import cycle)
+__registerTSRangeSetClass(TSRangeSet) ;
 
 export interface TSRangeSetConstructor extends TSListConstructor<TSRange>
 {

@@ -1206,6 +1206,8 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expect4(errs({ _keysType:'string', _valueItemsType:'int', _mandatory:'x' })).is(['<null>', '_mandatory field should be a boolean']) ;
         t.expect5(errs({ _keysType:'string', _valueItemsType:'int', _keysCase:'lowercase' })).is(['<null>', '_keysCase field should not be set for a dictionary']) ;
         t.expect6(errs({ _keysType:'string', _valueItemsType:'int', _acceptsUncheckedItems:false })).is(['_acceptsUncheckedItems field cannot be set for a dictionary node definition']) ;
+        t.expect(errs({ _keysType:'string', _valueItemsType:'int', _dropsUncheckedItems:true }), 'drop-err-0').is(['_dropsUncheckedItems field cannot be set for a dictionary node definition']) ;
+        t.expect(errs({ a:'int', _dropsUncheckedItems:'yes' }), 'drop-err-1').is(['<null>', '_dropsUncheckedItems field should be a boolean']) ;
         t.expect7(errs({ _valueItemsType:'int' })).is(['<null>', '_keysType field is not set for dictionary node definition']) ;
         t.expect8(errs({ _keysType:'string' })).is(['<null>', '_valueItemsType field is not set for a dictionary node definition']) ;
         // objects
@@ -1233,6 +1235,8 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expectS(errs({ _type:'int', _mandatory:true, _default:3 })).is(['<null>', "Parser type 'int' cannot be mandatory and have a default value at the same time"]) ;
         t.expectT(errs({ _type:'int', _default:'x' })).is(['<null>', "Parser type 'int' cannot have x as default value"]) ;
         t.expectU(errs({ _type:'nope' })).is(['<null>', "Invalid parser type 'nope'"]) ;
+        // a null _mandatory is absent, like undefined (it used to be an error for the dictionaries, objects and arrays)
+        t.expectV([errs({ _keysType:'string', _valueItemsType:'int', _mandatory:null }), errs({ a:'int', _mandatory:null }), errs({ _itemsType:'int', _mandatory:null })]).is([[], [], []]) ;
     }) ;
 
     group.unary('TSParser — validation errors, enumerations encoding and helpers', async (t) => {
@@ -1263,6 +1267,30 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         t.expect(up.validate(uvalue, opts2), 'unchk-4').false() ;
         t.expect(opts2.errors, 'unchk-5').is(['value.x is unknown.', 'value.o.y is unknown.']) ;
         t.expect(up.interpret(uvalue), 'unchk-6').null() ;
+        // _dropsUncheckedItems: the non described items are accepted, then removed (in the sub-objects too)
+        const dp = TSParser.define({ a:'int', o:{ b:'string', _dropsUncheckedItems:true }, _dropsUncheckedItems:true })! ;
+        const dvalue = { a:1, x:2, o:{ b:'s', y:3 } } ;
+        const dopts:TSParserOptions = { errors:[] } ;
+        t.expect(dp.validate(dvalue, dopts), 'drop-0').true() ;
+        t.expect(dopts.errors, 'drop-1').is([]) ;
+        t.expect(dp.interpret(dvalue), 'drop-2').is({ a:1, o:{ b:'s' } }) ;
+        t.expect(dp.encode(dvalue), 'drop-3').is({ a:1, o:{ b:'s' } }) ;
+        t.expect(dp.parse('{"a":"1","x":2,"o":{"b":"s","y":[3]}}'), 'drop-4').is({ a:1, o:{ b:'s' } }) ;
+        t.expect(dp.stringify(dvalue), 'drop-5').is('{"a":1,"o":{"b":"s"}}') ;
+        // _dropsUncheckedItems wins over _acceptsUncheckedItems and the acceptsUncheckedItems option
+        const dap = TSParser.define({ a:'int', _dropsUncheckedItems:true, _acceptsUncheckedItems:true })! ;
+        t.expect(dap.interpret({ a:1, x:2 }), 'drop-6').is({ a:1 }) ;
+        t.expect(TSParser.define({ a:'int', _dropsUncheckedItems:true })!.interpret({ a:1, x:2 }, { acceptsUncheckedItems:true }), 'drop-7').is({ a:1 }) ;
+        // only the objects with _dropsUncheckedItems drop their items
+        const dsub = TSParser.define({ a:'int', o:{ b:'string' }, _dropsUncheckedItems:true })! ;
+        t.expect(dsub.validate({ a:1, x:2, o:{ b:'s', y:3 } }), 'drop-8').false() ;
+        t.expect(dsub.interpret({ a:1, x:2, o:{ b:'s' } }), 'drop-9').is({ a:1, o:{ b:'s' } }) ;
+        // the described items are still validated
+        t.expect(verrs({ a:'int!', _dropsUncheckedItems:true }, { x:1 }), 'drop-A').is([false, ['value.a is mandatory.']]) ;
+        t.expect(verrs({ a:'int', _dropsUncheckedItems:true }, { a:'z', x:1 }), 'drop-B').is([false, ['value.a is not a valid int.']]) ;
+        // the aliases are resolved before dropping
+        t.expect(TSParser.define({ a:'int', _aliases:new Map([['b', 'a']]), _dropsUncheckedItems:true })!.interpret({ b:1, c:2 }), 'drop-C').is({ a:1 }) ;
+        t.expect((dp.toJSON() as any)._dropsUncheckedItems, 'drop-D').true() ;
         t.expectB(verrs({ a:'int!', b:'int!' }, {})).is([false, ['value.a is mandatory.', 'value.b is mandatory.']]) ;
         // an invalid mandatory item used to be also reported as missing
         t.expectC(verrs({ a:'int!', b:'string' }, { a:'x' })).is([false, ['value.a is not a valid int.']]) ;
@@ -1519,6 +1547,10 @@ export const structureGroups = TSTest.group("TSParser class ", async (group) => 
         const derrs = (node:any) => { const e:string[] = [] ; TSParser.define(node, e) ; return e ; } ;
         t.expect7(derrs({ a:'int', _normalizesKeys:true })).is(['_normalizesKeys field can only be set for a dictionary node definition']) ;
         t.expect8(derrs({ _keysType:'int', _valueItemsType:'string', _normalizesKeys:'yes' })).is(['_normalizesKeys field should be a boolean']) ;
+        // null is absent, like undefined: no error, and the normalizes argument of rawEncode() keeps its default (true)
+        t.expect9(derrs({ _keysType:'int', _valueItemsType:'string', _normalizesKeys:null })).is([]) ;
+        const country = TSParser.define('country')! as any ;
+        t.expectA([country.rawEncode('fra', null, null), country.rawEncode('fra', null, false)]).is(['FR', 'fra']) ;
     }) ;
     group.unary("'date' and 'boolean' string values", async (t) => {
         const D = TSParser.define({ _type:'date' })!, B = TSParser.define({ _type:'boolean' })! ;

@@ -24,7 +24,10 @@
  * (the generator used String.fromCharCode(), which SonarQube reports).
  */
 
-import { $decodeBase64 } from "./data";
+import { Nullable } from "./types";
+
+// core imports
+import { $decodeBase64 } from "./bytescore";
 
 /* eslint-disable */ // NOSONAR: generated data table (682 KB), 
                      // every ESLint rule is disabled on purpose for this file
@@ -8067,7 +8070,7 @@ function __buildTransliterationData() {
     return s;
   }
 
-  function transliterateCP(cp: number, strict:boolean = false):string|null {
+  function transliterateCP(cp: number, strict:boolean):string|null {
     let stridx = 0;
     // a negative or non integer code point used to throw a RangeError (String.fromCodePoint())
     if (!Number.isInteger(cp) || cp < 0 || cp > 0x10FFFF) return strict ? null : "" ;
@@ -8081,7 +8084,7 @@ function __buildTransliterationData() {
     return decodeString(stridx);
   }
 
-  function transliterate(str: string, strict:boolean = false):string|null {
+  function transliterate(str: string, strict:boolean):string|null {
     let out = "";
     const l = str.length ;
 
@@ -8106,8 +8109,8 @@ function __transliterationDataGetter() {
   return __transliterationData ;
 }
 
-export function $transliterate(str:string, strict:boolean = false):string|null
-{ return __transliterationDataGetter().transliterate(str, strict) ; }
+export function $transliterate(str:string, strict:Nullable<boolean> = false):string|null
+{ return __transliterationDataGetter().transliterate(str, !!strict) ; }
 
-export function $transliterateCP(cp:number, strict:boolean = false):string|null
-{ return __transliterationDataGetter().transliterateCP(cp, strict) ; }
+export function $transliterateCP(cp:number, strict:Nullable<boolean> = false):string|null
+{ return __transliterationDataGetter().transliterateCP(cp, !!strict) ; }

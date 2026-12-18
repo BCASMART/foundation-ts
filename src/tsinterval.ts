@@ -1,11 +1,15 @@
-import { $jsonobj } from "./commons";
+import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
+
+// core imports
 import { $count, $isint, $isnumber, $ok } from "./core";
+import { TSMaxTimeStamp, TSMinTimeStamp } from "./datecore";
+import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $jsonobj } from "./commons";
 import { Interval, TSBadRange, TSRange } from "./tsrange" ;
 import { TSDate } from "./tsdate";
-import { TSMaxTimeStamp, TSMinTimeStamp } from "./datecore";
-import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
 import { TSCouple, TSCoupleConstructor } from "./tscouple";
-import { TSError } from "./tserrors";
 
 /************************************************
  *  Like TSRange, intervals are half-open: [start, end[ 

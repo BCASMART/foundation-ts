@@ -1,12 +1,16 @@
-import * as __core from "./core";
+import { int, Nullable, uint } from "./types";
+
+// core imports
+import * as __numbercore from "./numbercore";
 import { $isnumber, $value } from "./core";
 import { __hex1, __hex2, __hex4, __hex8, __hexaValue, __isNewLine, __isStrictWhiteSpace, __isWhiteSpace } from "./string_tables";
+import { $declareMethods } from "./object";
+import { __unit, type TSUnitOptions } from "./unitcore";
+
+// other foundation imports
 import { TSDate } from "./tsdate";
 import { $components, $durationcomponents, $durationDescription, TSDurationDescriptionOptions, $durationNumber2StringFormat, TSDateComp, TSDurationComp } from "./tsdatecomp";
 import { $unitDefinition, LocaleInfo } from "./tsdefaults";
-import { int, Nullable, uint } from "./types";
-import { $declareMethods } from "./object";
-import { __unit, type TSUnitOptions } from "./unitcore";
 
 /** @deprecated use Math.trunc(a/b) instead */
 export function $div(a: number, b: number) : number { return Math.trunc(a/b) ; }
@@ -14,16 +18,16 @@ export function $div(a: number, b: number) : number { return Math.trunc(a/b) ; }
 /** @deprecated use Math.trunc(v) instead */
 export function $icast(v:number):number { return Math.trunc(v) ; }
 
-// these helpers now live in core.ts
-export const $round: typeof __core.$round = __core.$round ;
-export const $fpad2: typeof __core.$fpad2 = __core.$fpad2 ;
-export const $fpad3: typeof __core.$fpad3 = __core.$fpad3 ;
-export const $fpad4: typeof __core.$fpad4 = __core.$fpad4 ;
-export const $fpad: typeof __core.$fpad = __core.$fpad ;
-const _round = __core.$round ;
-const _fpad = __core.$fpad ;
-const _toint = __core.$toint ;
-const _tounsigned = __core.$tounsigned ;
+// these helpers now live in numbercore.ts
+export const $round: typeof __numbercore.$round = __numbercore.$round ;
+export const $fpad2: typeof __numbercore.$fpad2 = __numbercore.$fpad2 ;
+export const $fpad3: typeof __numbercore.$fpad3 = __numbercore.$fpad3 ;
+export const $fpad4: typeof __numbercore.$fpad4 = __numbercore.$fpad4 ;
+export const $fpad: typeof __numbercore.$fpad = __numbercore.$fpad ;
+const _round = __numbercore.$round ;
+const _fpad = __numbercore.$fpad ;
+const _toint = __numbercore.$toint ;
+const _tounsigned = __numbercore.$tounsigned ;
 
 export type $unitOptions = TSUnitOptions ;
 

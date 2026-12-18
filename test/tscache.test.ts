@@ -90,12 +90,12 @@ export const cacheGroups = TSTest.group("TSCache", async (group) => {
         t.expectF(c.size).is(0) ;
     }) ;
 
-    group.unary("ttlOf(): the life of an item given by its value", async(t) => {
+    group.unary("ttlFromValue(): the life of an item given by its value", async(t) => {
         const k = clock() ;
         k.t = Date.UTC(2026, 10, 25, 12, 0, 0) ;
         const start = k.t ;
         type Item = { life?:any } ;
-        const c = new TSCache<string, Item>({ ttl:100, sliding:true, now:k.now, ttlOf:(v) => v.life }) ;
+        const c = new TSCache<string, Item>({ ttl:100, sliding:true, now:k.now, ttlFromValue:(v) => v.life }) ;
         c.set('seconds', { life:10 }) ;
         c.set('date', { life:new Date(start + 20000) }) ;
         c.set('tsdate', { life:TSDate.fromEpoch(start / 1000 + 30)! }) ;
@@ -106,7 +106,7 @@ export const cacheGroups = TSTest.group("TSCache", async (group) => {
         c.set('expires', { life:10 }, { expires:new Date(start + 60000) }) ;
         c.set('forever', { life:10 }, { ttl:0 }) ;
         k.t = start + 9000 ;
-        t.expect0(c.get('seconds')).OK() ; // a ttl given by ttlOf() slides
+        t.expect0(c.get('seconds')).OK() ; // a ttl given by ttlFromValue() slides
         t.expect1(c.get('date')).OK() ;
         k.t = start + 18999 ; // 'seconds' now expires at start + 19000
         t.expect2(c.has('seconds')).true() ;
@@ -128,9 +128,9 @@ export const cacheGroups = TSTest.group("TSCache", async (group) => {
         t.expectD(() => c.set('x', { life:NaN })).throws() ;
     }) ;
 
-    group.unary("ttlOf() with getOrSet() and $memoize()", async(t) => {
+    group.unary("ttlFromValue() with getOrSet() and $memoize()", async(t) => {
         const k = clock() ;
-        const tokens = new TSCache<string, { token:string, expires_in:number }>({ now:k.now, ttlOf:(v) => v.expires_in - 60 }) ;
+        const tokens = new TSCache<string, { token:string, expires_in:number }>({ now:k.now, ttlFromValue:(v) => v.expires_in - 60 }) ;
         let calls = 0 ;
         const fetchToken = async (id:string) => { calls++ ; return { token:`${id}-${calls}`, expires_in:3600 } ; } ;
         t.expect0((await tokens.getOrSet('client', fetchToken)).token).is('client-1') ;
@@ -142,7 +142,7 @@ export const cacheGroups = TSTest.group("TSCache", async (group) => {
         // a value not found is kept for a shorter time
         const k2 = clock() ;
         const users:Record<string, string> = { a:'Alice' } ;
-        const find = $memoize((id:string) => users[id] ?? null, { ttl:3600, now:k2.now, ttlOf:(v) => v === null ? 30 : undefined }) ;
+        const find = $memoize((id:string) => users[id] ?? null, { ttl:3600, now:k2.now, ttlFromValue:(v) => v === null ? 30 : undefined }) ;
         t.expect3(find('a')).is('Alice') ;
         t.expect4(find('b')).null() ;
         users.b = 'Bob' ;
@@ -150,6 +150,36 @@ export const cacheGroups = TSTest.group("TSCache", async (group) => {
         t.expect5(find('b')).is('Bob') ;
         users.a = 'Anna' ;
         t.expect6(find('a')).is('Alice') ;
+    }) ;
+
+    group.unary("ttlOf() (deprecated) and ttlFromValue() with the resolved value of $memoize()", async(t) => {
+        const k = clock() ;
+        const old = new TSCache<string, number>({ now:k.now, ttlOf:() => 10 }) ;
+        const both = new TSCache<string, number>({ now:k.now, ttlOf:() => 10, ttlFromValue:() => 20 }) ;
+        old.set('a', 1) ; both.set('a', 1) ;
+        k.t = 15000 ;
+        t.expect0(old.has('a')).false() ;
+        t.expect1(both.has('a')).true() ; // ttlFromValue() wins
+
+        // a promise is shared at once with the ttl option, then lives as long as its resolved value says
+        const evicted:string[] = [] ;
+        let calls = 0 ;
+        const token = $memoize(async (id:string) => { calls++ ; return { id:id, life:id === 'short' ? 5 : null } ; },
+                               { ttl:100, now:k.now, ttlFromValue:(v) => v.life, onEvict:(key, _v, r) => evicted.push(`${key}:${r}`) }) ;
+        k.t = 0 ;
+        const p = token('short') ;
+        t.expect2(token('short') === p).true() ; // shared while pending
+        await p ; await tick() ;
+        k.t = 4999 ;
+        t.expect3(token.cache.has('short')).true() ;
+        k.t = 5000 ;
+        t.expect4(token.cache.has('short')).false() ;
+        k.t = 0 ;
+        await token('default') ; await tick() ;
+        k.t = 99999 ;
+        t.expect5(token.cache.has('default')).true() ; // null: the ttl option
+        t.expect6(calls).is(2) ;
+        t.expect7(evicted).is(['short:expired']) ; // no 'replaced' when the life is updated
     }) ;
 
     group.unary("lru, fifo and lfu eviction with maxCount", async(t) => {

@@ -1,7 +1,9 @@
+import { Comparison, Same } from "./types";
+
+// other foundation imports
 import { $json, $jsonobj } from "./commons";
 import { $equal, $compare } from "./compare";
 import { TSClone, TSObject } from "./tsobject";
-import { Comparison, Same } from "./types";
 
 /**
  * OK, right, JS Tupples are more flexible than a TSCouple

@@ -7,24 +7,28 @@
  * TSDate instances are immutable which means you cannot change
  * their content after creation
  */
+import { Comparison, isodate, Nullable, Same, uint } from "./types";
+
+// core imports
 import { 
     TSSecsFrom19700101To20010101, 
     TSMinTimeStamp, TSMaxTimeStamp, TSMinYear, TSMaxYear,
     __timestamp, __timestampWithoutTime, __weekOfYear,
     __secondFromTimestamp, __minuteFromTimestamp, __hourFromTimestamp,
     __dateParam, __dayOfWeek, __dayisvalid, __timeisvalid, __isleap,
-    __components, __addYmdHms, __addTime, __lastDayOfMonth, __dayOfYear, __insetTimestamp
+    __components, __addYmdHms, __addTime, __lastDayOfMonth, __dayOfYear, __insetTimestamp, __isInvalidJsDate
  } from "./datecore" ;
-
-import { $components, $isostring2components, $parsedate, $parsedatetime, __validComponents, TSDateComp, TSDateCompLike, TSDateForm, $components2string, __components2string, __isoform, $components2date, $components2stringformat, $components2StringWithOffset, $timezoneOffsetWithComponents } from "./tsdatecomp"
-import { IsoDateFormat, $toint } from "./commons";
-import { $ftrim, $isint, $isnumber, $isstring, $ok, $value } from "./core";
-import { $datecompare, $numcompare, DateCompareable } from "./compare";
-import { Comparison, isodate, Nullable, Same, uint } from "./types";
-import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
-import { LocaleInfo } from "./tsdefaults";
+import { $toint } from "./numbercore";
+import { $ftrim, $isint, $isnumber, $isstring, $ok, $value, $numcompare } from "./core";
 import { TSError } from "./tserrors";
 import { $freeze } from "./object";
+
+ // other foundation imports
+import { $components, $isostring2components, $parsedate, $parsedatetime, __validComponents, TSDateComp, TSDateCompLike, TSDateForm, $components2string, __components2string, __isoform, $components2date, $components2stringformat, $components2StringWithOffset, $timezoneOffsetWithComponents } from "./tsdatecomp"
+import { IsoDateFormat } from "./commons";
+import { $datecompare, DateCompareable } from "./compare";
+import { TSClone, TSLeafInspect, TSObject } from "./tsobject";
+import { LocaleInfo } from "./tsdefaults";
 
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom') ;
 
@@ -486,14 +490,11 @@ export function __timeBetweenDates(fn:string, pa:DateCompareable, pb:DateCompare
     return b.timestamp - a.timestamp ;
 }
 
-/** @internal — true for an invalid Date (eg. new Date(NaN)), also used by date.ts */
-export function __isInvalidDate(d:any):boolean { return d instanceof Date && Number.isNaN(d.getTime()) ; }
-
-function _acceptableDateParameter(fn:string, a:DateCompareable, future:boolean = false):TSDate|Date|number {
+function _acceptableDateParameter(fn:string, a:DateCompareable, future:Nullable<boolean> = false):TSDate|Date|number {
     if (!$ok(a)) { return !future ? TSDate.pastDate : TSDate.futureDate ; }
     if (a === Number.POSITIVE_INFINITY) { return TSDate.futureDate ; }
     if (a === Number.NEGATIVE_INFINITY) { return TSDate.pastDate ; }
-    if (__isInvalidDate(a)) { TSError.throw(`${fn}(): cannot handle invalid Date as date parameter`) ; }
+    if (__isInvalidJsDate(a)) { TSError.throw(`${fn}(): cannot handle invalid Date as date parameter`) ; }
     if (a instanceof Date || a instanceof TSDate) { return a ; }
     switch (typeof a) {
         case 'number': 

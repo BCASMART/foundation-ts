@@ -1,7 +1,13 @@
 import { Nullable, Resp, RespType, StringDictionary, TIMER_MAX_DELAY, TSDataLike, TSDictionary, UINT8_MAX } from './types';
-import { $tounsigned, $string } from './commons';
+
+// core imports
+import { $tounsigned } from './numbercore';
+import { $string } from './stringcore';
 import { $ftrim, $isarray, $ismethod, $isnumber, $issafekey, $isstring, $isunsigned, $length, $ok, $strlen, __isBlob } from './core';
 import { TSError, TSUniqueError } from './tserrors';
+import { $declareMethods } from "./object";
+
+// other foundation imports
 import { $jsonparse, $timeout } from './utils';
 import { $encodeBase64, __encodeBase64 } from './data';
 import { TSData } from './tsdata';
@@ -9,7 +15,6 @@ import { TSURL, __absoluteURLRegex } from './tsurl';
 import { $map } from './array';
 import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
 import { $iscollection } from './tsobject'
-import { $declareMethods } from "./object";
 
 
 export function $basicauth(login:string, pwd:string, encoding?:Nullable<EncodingOrCharset>) : string

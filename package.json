@@ -1,6 +1,6 @@
 {
   "name": "foundation-ts",
-  "version": "1.8.15",
+  "version": "1.8.16",
   "description": "Typescript basic manipulation functions and classes",
   "scripts": {
     "build": "tsc",
@@ -8,7 +8,7 @@
     "fsbase": "npm run clean && tsc --project tsconfig.test.json && node tdist/test/build_standard_paths.js",
     "pack": "npm run clean && npm run build && node dist/SetupPackage.js && cd dist && npm pack",
     "publish": "npm run clean && npm run build && node dist/SetupPackage.js && cd dist && npm pack && npm publish",
-    "test": "npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && node --async-stack-traces --experimental-modules --no-warnings tdist/test/index.test.js",
+    "test": "node test/verify-cores.mjs && npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && node --async-stack-traces --experimental-modules --no-warnings tdist/test/index.test.js",
     "coverage": "npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && c8 node --async-stack-traces --no-warnings tdist/test/index.test.js",
     "coverage:all": "npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && c8 --clean node --async-stack-traces --no-warnings tdist/test/index.test.js && c8 --clean=false node -r ./test/jsdom-register.cjs --async-stack-traces --no-warnings tdist/test/jsdom.test.js",
     "test:jsdom": "npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && node -r ./test/jsdom-register.cjs --async-stack-traces --no-warnings tdist/test/jsdom.test.js",
@@ -22,6 +22,7 @@
     "test:mutation": "npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && stryker run",
     "test:all": "npm run clean && tsc --project tsconfig.test.json && cp -R src/*.json tdist/src && node --async-stack-traces --experimental-modules --no-warnings tdist/test/index.test.js && node test/tz-driver.mjs && node -r ./test/jsdom-register.cjs --async-stack-traces --no-warnings tdist/test/jsdom.test.js && node test/browser-build.mjs && node test/bundle-driver.mjs && node test/browser-driver.mjs chromium && node test/browser-driver.mjs firefox && node test/browser-driver.mjs webkit",
     "playwright:install": "playwright-core install firefox webkit",
+    "verify-cores": "node test/verify-cores.mjs",
     "ts-version": "tsc -v"
   },
   "main": "index.js",

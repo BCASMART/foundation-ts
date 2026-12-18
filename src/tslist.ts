@@ -1,11 +1,16 @@
-import { $jsonobj, $string } from "./commons";
+import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
+
+// core imports
+import { $string } from "./stringcore";
 import { $ok, $strlen } from "./core";
-import { $compare, $equal} from "./compare"
 import { TSError } from "./tserrors";
 import { $freeze } from "./object";
+
+// other foundation imports
+import { $jsonobj } from "./commons";
+import { $compare, $equal} from "./compare"
 import { TSFusionEnumeration } from "./tsfusionnode";
 import { TSClone, TSCollection, TSObject } from "./tsobject";
-import { Ascending, Comparison, Descending, Nullable, Same } from "./types";
 
 
 // The list iterator inherits the global Iterator class where it exists (Node 22+, Chrome 122+, Firefox 131+,
@@ -81,10 +86,10 @@ export class TSListNode<T> implements TSObject {
 }
 
 export interface TSListToStringOptions<T> {
-	prefix?:string,
-	separator?:string,
-	suffix?:string,
-	printer?:(data:T) => Nullable<string>
+	prefix?:string|null,
+	separator?:string|null,
+	suffix?:string|null,
+	printer?:((data:T) => Nullable<string>)|null
 }
 
 export class TSList<T> implements TSObject, TSCollection<T>, TSFusionEnumeration, TSClone<TSList<T>>, Iterable<T> {

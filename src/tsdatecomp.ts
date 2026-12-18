@@ -1,12 +1,18 @@
-import { $unsigned, $tounsigned } from "./commons";
+import { int, Nullable, StringDictionary, uint, UINT_MIN } from "./types";
+
+// core imports
+import { $unsigned, $tounsigned } from "./numbercore";
 import { $count, $ftrim, $isint, $isnumber, $isobject, $isstring, $isunsigned, $ok, $strlen, $value } from "./core";
-import { $default, $locales, $unitDefinition, LocaleInfo, Locales, UnitDefinition } from "./tsdefaults";
 import { 
     TSMinYear, TSMaxYear,
     __dayisvalid, __timeisvalid, __components, __timestamp, __insetTimestamp,
     __hourFromTimestamp, __minuteFromTimestamp, __secondFromTimestamp, 
-    __pad2, __pad3, __pad4, __pad6,
+    __pad2, __pad3, __pad4, __pad6, __jsDateComponents, __jsDateTimestamp,
 } from "./datecore";
+import { TSError } from "./tserrors";
+
+// other foundation imports
+import { $default, $locales, $unitDefinition, LocaleInfo, Locales, UnitDefinition } from "./tsdefaults";
 import { 
     TSDate, 
     TSDay, 
@@ -17,11 +23,8 @@ import {
     $dayOfYear, 
     $dayOfWeekFromTimestamp,
 } from "./tsdate";
-import { int, Nullable, StringDictionary, uint, UINT_MIN } from "./types";
 import { TSCountry } from "./tscountry";
 import { $logterm } from "./utils";
-import { TSError } from "./tserrors";
-import "./date"
 
 export interface TSTimeComp {
 	hour:uint;
@@ -128,15 +131,7 @@ export function $components(source: Nullable<number|Date|TSDate>) : TSDateComp {
         TSError.throw(`$components(): source is not a valid number, nor a Date nor a TSDate`, { source:source }) ;
     }
 	
-	return {
-		year:<uint>source.getFullYear(), 
-		month:<uint>(source.getMonth()+1), 
-		day:<uint>source.getDate(), 
-		hour:<uint>source.getHours(), 
-		minute:<uint>source.getMinutes(), 
-		second:<uint>source.getSeconds(),
-		dayOfWeek:<uint>source.getDay()
-	} ;
+	return __jsDateComponents(source) as TSDateComp ;
 }
 
 // the components of a TSDate: a valid day of a year from TSMinYear to TSMaxYear and a valid time. Since
@@ -236,7 +231,7 @@ export function $parsedate(s:Nullable<string>, form:TSDateForm=TSDateForm.Standa
  * ==WARNING== dayOfWeek is not initialized after parsing.
  */
 export interface Iso8601ParseOptions {
-	noTime?:boolean ;
+	noTime?:boolean | null ;
 }
 const ISO_DATE_REGEX          = /^(?<year>\d{2,6})-(?<month>\d{1,2})-(?<day>\d{1,2})$/ ;
 const ISO_TIME_REGEX          = /^(?<hour>\d{1,2})(?::(?<minute>\d{1,2})(?::(?<second>\d{1,2})(?:\.000)?)?)?$/ ;
@@ -246,6 +241,14 @@ const ISO_TIME_SEPARATOR_REGEX = /[Tt]/ ;
 const GMT_ZONE_REGEX          = /(?:[Zz]|\+00(?::?00)?)$/ ; // only accepted after a time
 
 export function $isostring2components(source:Nullable<string>, opts:Iso8601ParseOptions={}) : TSDateComp|null {
+	if (typeof source === 'string') {
+		// a string starting with a digit and ending with a printable ASCII character has nothing to trim
+		const last = source.charCodeAt(source.length - 1) ; // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+		if (_isdigitcode(source.charCodeAt(0)) && last > 32 && last < 127) { // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+			const fc = _fastIsoComponents(source, !!opts.noTime) ;
+			if (fc !== undefined) { return fc ; }
+		}
+	}
     const s = $ftrim(source) ;
 	if (!s.length) { return null ; }
 
@@ -261,6 +264,67 @@ export function $isostring2components(source:Nullable<string>, opts:Iso8601Parse
 		second:$unsigned(g!.second)
 	}
 	return $componentsarevalid(c) ? c : null ;
+}
+
+// Fast path of $isostring2components() for the canonical extended forms only:
+//     YYYY-MM-DD   or   YYYY-MM-DD(T|t)HH[:MM[:SS[.000]]][Z|z|+00|+0000|+00:00]
+// read with charCodeAt() (no regular expression, no groups, no intermediate strings). It gives exactly
+// the components the regular expressions below give for these strings, validated the same way, and null
+// for such a date and time followed by something else than a GMT zone (refused by the general code too).
+// Any other string (1 digit fields, other year lengths, compact form, other fraction, noTime with a
+// time...) returns undefined, and is parsed by the general code.
+function _fastIsoComponents(s:string, noTime:boolean):TSDateComp|null|undefined { // NOSONAR: flat sequence of character checks kept in one function (hot path, no intermediate allocation)
+	const n = s.length ;
+	if (n < 10 || s.charCodeAt(4) !== 0x2D || s.charCodeAt(7) !== 0x2D) { return undefined ; } // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here) — '-'
+	const y1 = _2digits(s, 0), y2 = _2digits(s, 2), month = _2digits(s, 5), day = _2digits(s, 8) ;
+	if (y1 < 0 || y2 < 0 || month < 0 || day < 0) { return undefined ; }
+	let hour = 0, minute = 0, second = 0 ;
+	if (n > 10) {
+		const t = s.charCodeAt(10) ; // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+		if ((t !== 0x54 && t !== 0x74) || noTime) { return undefined ; } // 'T' or 't'
+		let i = 13 ;
+		hour = _2digits(s, 11) ;
+		if (hour < 0) { return undefined ; }
+		if (i < n && s.charCodeAt(i) === 0x3A) { // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here) — ':'
+			minute = _2digits(s, i + 1) ;
+			if (minute < 0) { return undefined ; }
+			i += 3 ;
+			if (i < n && s.charCodeAt(i) === 0x3A) { // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+				second = _2digits(s, i + 1) ;
+				if (second < 0) { return undefined ; }
+				i += 3 ;
+				if (i < n && s.charCodeAt(i) === 0x2E) { // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here) — '.000' only
+					if (s.charCodeAt(i + 1) !== 0x30 || s.charCodeAt(i + 2) !== 0x30 || s.charCodeAt(i + 3) !== 0x30) { return undefined ; } // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+					i += 4 ;
+				}
+			}
+		}
+		// only a GMT zone may follow. Anything else is refused by the general code too: the fields read
+		// here have 2 digits and cannot be longer, and the date (with its '-') cannot be a compact one
+		if (i < n && !_isGMTZoneAt(s, i)) { return null ; }
+	}
+	const c:TSDateComp = { year:(y1 * 100 + y2) as uint, month:month as uint, day:day as uint, hour:hour as uint, minute:minute as uint, second:second as uint } ;
+	return $componentsarevalid(c) ? c : null ;
+}
+
+// true if s ends at i with one of the GMT zones 'Z', 'z', '+00', '+0000' or '+00:00'
+function _isGMTZoneAt(s:string, i:number):boolean {
+	const c = s.charCodeAt(i) ; // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+	switch (s.length - i) {
+		case 1: return c === 0x5A || c === 0x7A ; // 'Z' or 'z'
+		case 3: return c === 0x2B && _2digits(s, i + 1) === 0 ;
+		case 5: return c === 0x2B && _2digits(s, i + 1) === 0 && _2digits(s, i + 3) === 0 ;
+		case 6: return c === 0x2B && _2digits(s, i + 1) === 0 && s.charCodeAt(i + 3) === 0x3A && _2digits(s, i + 4) === 0 ; // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+		default: return false ;
+	}
+}
+
+function _isdigitcode(c:number):boolean { return c >= 0x30 && c <= 0x39 ; } // false for NaN
+
+// the value of the 2 decimal digits at s[i] and s[i+1], or -1
+function _2digits(s:string, i:number):number {
+	const a = s.charCodeAt(i), b = s.charCodeAt(i + 1) ; // NOSONAR: ASCII UTF-16 code units on purpose (codePointAt() is slower and gives the same result here)
+	return _isdigitcode(a) && _isdigitcode(b) ? (a - 0x30) * 10 + (b - 0x30) : -1 ;
 }
 
 // a date, a 'T' or 't' and a time followed by an optional GMT time zone, in the extended
@@ -293,7 +357,7 @@ export function $components2timestamp(comp:TSDateCompLike) : number {
 	return __timestamp(c.year, c.month, c.day, c.hour, c.minute, c.second) ; // validated above
 }
 
-export function $components2date(comp:TSDateCompLike, milliseconds:number = 0, utcDate:boolean = false) : Date {
+export function $components2date(comp:TSDateCompLike, milliseconds:number = 0, utcDate:Nullable<boolean> = false) : Date {
     const c = __validComponents(comp) ;
     if (!$ok(c)) {
         TSError.throw("$components2date(): wrong TSDateComp argument", { argument: comp}) ;
@@ -375,10 +439,10 @@ export function __components2string(c:TSDateComp, form?:Nullable<TSDateForm>) : 
 }
 
 export interface TSStringWithOffsetOptions {
-    form?:TSIsoDateForm ;
-    minutesOffset?:int ;
-    milliseconds?:uint ;
-    forceZ?:boolean ;
+    form?:TSIsoDateForm | null ;
+    minutesOffset?:int | null ;
+    milliseconds?:uint | null ;
+    forceZ?:boolean | null ;
 } ;
 /** @deprecated use TSStringWithOffsetOptions */
 export type $c2StrWOffsetOpts = TSStringWithOffsetOptions ;
@@ -616,7 +680,8 @@ export function $datetimeDescription(
     timezoneOffset?:Nullable<number>):string|null
 {
     let ts:number ;
-    if (date instanceof Date || date instanceof TSDate) { ts = date.timestamp ; }
+    if (date instanceof Date) { ts = __jsDateTimestamp(date) ; }
+    else if (date instanceof TSDate) { ts = date.timestamp ; }
     else if (typeof date === 'number') { ts = date ; }
     else {
         // anything else must be valid components (eg. a string used to throw a misleading $timestamp() error)

@@ -1,5 +1,5 @@
 import { inspect } from "util";  
-import { $browserOS, $hexadump, $inbrowser, $insp, $inspect, $jsonparse, $jsonstrip, $logterm, $mark, $noop, $pmap, $sleep, $stack, $term, $termclean, $writeterm, TSBrowserOS } from "../src/utils";
+import { $browserOS, $exclusive, $hexadump, $inbrowser, $insp, $inspect, $jsonparse, $jsonstrip, $logterm, $mark, $noop, $pmap, $singleflight, $sleep, $stack, $term, $termclean, $writeterm, TSBrowserOS } from "../src/utils";
 import { TSTest, __unexpectedExceptionText } from '../src/tstester';
 import { $isobject, __browserOSFromGlobals } from "../src/core";
 import { TSDate } from "../src/tsdate";
@@ -246,6 +246,41 @@ export const utilsGroups =TSTest.group("Other utils functions", async (group) =>
             await t.expect7(() => $pmap([1], () => calls++, { concurrency:concurrency })).rejects(e => e instanceof TSError && e.message === '$pmap(): concurrency must be an integer >= 1 or Infinity') ;
         }
         t.expect8(calls).is(0) ;
+    }) ;
+
+    group.unary("$exclusive()", async (t) => {
+        const events:string[] = [] ;
+        const run = $exclusive(async (name:string, ms:number) => {
+            events.push(`+${name}`) ;
+            await $sleep(ms) ;
+            if (name === 'b') { throw new Error('b failed') ; }
+            events.push(`-${name}`) ;
+            return name ;
+        }) ;
+        const sync = $exclusive((x:number) => { if (x < 0) { throw new Error('negative') ; } return x ; }) ;
+        const [a, b, c] = [run('a', 10), run('b', 1), run('c', 1)] ;
+        await t.expect0(b).rejects('b failed') ;
+        t.expect1(await a).is('a') ;
+        t.expect2(await c).is('c') ;       // a rejection does not block the queue
+        t.expect3(events).is(['+a', '-a', '+b', '+c', '-c']) ;
+        await t.expect4(sync(-1)).rejects('negative') ;  // a synchronous throw is a rejection
+        t.expect5(await sync(2)).is(2) ;
+    }) ;
+
+    group.unary("$singleflight()", async (t) => {
+        let calls = 0 ;
+        const load = $singleflight(async (id:string, n:number) => { const c = ++calls ; await $sleep(1) ; if (n < 0) { throw new Error('bad') ; } return `${id}${c}` ; }) ;
+        const p1 = load('a', 1), p2 = load('a', 2), p3 = load('b', 1) ;
+        t.expect0(p1 === p2).true() ;      // same key (the first argument): the same pending promise
+        t.expect1(p1 === p3).false() ;
+        t.expect2([await p1, await p3]).is(['a1', 'b2']) ;
+        t.expect3(await load('a', 1)).is('a3') ;  // forgotten once settled
+        const e1 = load('e', -1) ;
+        t.expect4(load('e', 1) === e1).true() ;
+        await t.expect5(e1).rejects('bad') ;
+        t.expect6(await load('e', 1)).is('e5') ; // forgotten after a rejection too
+        const sum = $singleflight((a:number, b:number) => a + b, { key:(a:number, b:number) => `${a}+${b}` }) ;
+        t.expect7(sum(1, 2)).is(3) ;       // not a promise: returned as it is
     }) ;
 
     group.unary("$pmap() fails fast", async (t) => {

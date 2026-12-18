@@ -1,10 +1,14 @@
+import { Ascending, Comparison, Descending, Nullable, TSUnicity } from "./types";
+
+// core imports
 import { $count, $defined, $isarray, $isfunction, $ismethod, $isnumber, $isstring, $ok, __isURL } from "./core";
-import { $string } from "./commons";
-import { $arrayequal, $arraycompare, $compare, $equal, $visualequal, $visualkey, $visualorder } from "./compare";
+import { $string } from "./stringcore";
 import { $declareMethods } from "./object";
+
+// other foundation imports
+import { $arrayequal, $arraycompare, $compare, $equal, $visualequal, $visualkey, $visualorder } from "./compare";
 import { TSFusionEnumeration } from "./tsfusionnode";
 import { TSObject } from "./tsobject";
-import { Ascending, Comparison, Descending, Nullable, TSUnicity } from "./types";
 
 
 /*
@@ -19,7 +23,7 @@ import { Ascending, Comparison, Descending, Nullable, TSUnicity } from "./types"
 
 export type $mapCallback<T,R> = (value: T, index: number) => Nullable<R> ;  
 export interface TSMapOptions<T, R> {
-    callback?: $mapCallback<T,R>,
+    callback?: $mapCallback<T,R>|null,
     unicity?:TSUnicity|null ;
 }
 
@@ -35,7 +39,7 @@ export function $map<T, R = T>(values: Nullable<Iterable<T>>, options?:Nullable<
 
     const ret = new Array<R>() ;
     if ($ok(values)) {
-        const fn = opts.callback! ;
+        const fn = opts.callback ;
 
         switch (opts.unicity) { 
             case TSUnicity.None: {
@@ -76,7 +80,7 @@ export function $arrayset<T, R = T>(values: Nullable<Iterable<T>>, callback?:Nul
     return ret ;
 }
 
-// $mapset() function is deprecated. use $arrayset() instead
+/** @deprecated use $arrayset */
 export { $arrayset as $mapset }
 
 export function $includesequal<T = any>(values: Nullable<Iterable<T>>, object:any): boolean {
@@ -147,9 +151,10 @@ export function $max<T=any>(values:Nullable<Iterable<T>>):T|undefined
 
 
 export interface TSAverageOptions {
-    countsOnlyOKItems?: boolean; // this one superseeds countsOnlyDefinedItems
-    countsOnlyDefinedItems?: boolean;
+    countsOnlyOKItems?: boolean | null; // this one superseeds countsOnlyDefinedItems
+    countsOnlyDefinedItems?: boolean | null;
 }
+
 /** @deprecated use TSAverageOptions */
 export type $averageOptions = TSAverageOptions ;
 export function $average<T = any>(values: Nullable<Iterable<T>>, opts?: Nullable<TSAverageOptions>): number | undefined {

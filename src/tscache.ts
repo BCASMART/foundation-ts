@@ -1,16 +1,20 @@
+import { Nullable, TIMER_MAX_DELAY } from "./types";
+
+// core imports
 import { $isfunction, $isnumber, $ok } from "./core";
 import { TSSecsFrom19700101To20010101 } from "./datecore";
+
+// other foundation imports
 import { TSDate } from "./tsdate";
 import { TSError } from "./tserrors";
-import { Nullable, TIMER_MAX_DELAY } from "./types";
 
 /**
  * TSCache is a cache whose keys can be any value (compared like the keys of a Map, objects by identity)
  * and whose values are kept as they are (they are not copied). Its rules can be combined:
  *   - a time to live (ttl, in seconds), absolute (from the time the item is set) or sliding (each
  *     reading delays the expiration), which can be given for each item, as well as an end of life (a Date,
- *     a TSDate or a TSDate timestamp, never delayed). The ttlOf() option can also give the life of an item
- *     from its value (eg. a token giving its own lifetime), notably for getOrSet() and $memoize()
+ *     a TSDate or a TSDate timestamp, never delayed). The ttlFromValue() option can also give the life of an
+ *     item from its value (eg. a token giving its own lifetime), notably for getOrSet() and $memoize()
  *   - a maximum number of items (maxCount) and/or a maximum size (maxSize, the size of an item being
  *     given by the sizeOf() function, 1 by default)
  *   - the policy used to evict items when the cache is full: 'lru' (the least recently used item),
@@ -30,7 +34,9 @@ export interface TSCacheOptions<K, V> {
     maxCount?: number | null ;                     // Maximum number of items
     maxSize?: number | null ;                      // Maximum total size of the items (see sizeOf)
     sizeOf?:((value:V, key:K) => number) | null ;  // Size of an item (default: 1)
-    ttlOf?:((value:V, key:K) => Nullable<TSCacheLifetime>) | null ; // Life of an item, used when set() has no ttl nor expires option (undefined or null: the ttl option)
+    ttlFromValue?:((value:V, key:K) => Nullable<TSCacheLifetime>) | null ; // Life of an item, used when set() has no ttl nor expires option (undefined or null: the ttl option)
+    /** @deprecated use ttlFromValue (ttlFromValue wins if both are given) */
+    ttlOf?:((value:V, key:K) => Nullable<TSCacheLifetime>) | null ;
     policy?:TSCachePolicy | null ;           // Eviction policy when the cache is full (default: 'lru')
     staleWhileRevalidate?:number | null ;    // Seconds during which getOrSet() gives an expired value while computing the new one
     sweepInterval?:number | null ;           // Seconds between two removals of the expired items (0 or absent: none)
@@ -41,7 +47,7 @@ export interface TSCacheOptions<K, V> {
 // the end of life of an item: a Date, a TSDate or a TSDate timestamp (seconds from 2001-01-01 UTC)
 export type TSCacheExpiration = Date | TSDate | number ;
 
-// the life of an item returned by the ttlOf() option: a ttl in seconds (0: no expiration) or an end of life
+// the life of an item returned by the ttlFromValue() option: a ttl in seconds (0: no expiration) or an end of life
 // (a number is always a ttl here, never a TSDate timestamp)
 export type TSCacheLifetime = number | Date | TSDate ;
 
@@ -102,7 +108,7 @@ export class TSCache<K = any, V = any> {
     private readonly _maxCount:number ;
     private readonly _maxSize:number ;
     private readonly _sizeOf:(value:V, key:K) => number ;
-    private readonly _ttlOf?:(value:V, key:K) => Nullable<TSCacheLifetime> ;
+    private readonly _ttlFromValue?:(value:V, key:K) => Nullable<TSCacheLifetime> ;
     private readonly _staleTime:number ;
     private readonly _onEvict?:(key:K, value:V, reason:TSCacheEvictionReason) => void ;
     private readonly _now:() => number ;
@@ -130,7 +136,8 @@ export class TSCache<K = any, V = any> {
         this._maxSize = _limit('maxSize', options.maxSize) ;
         this._sliding = !!options.sliding ;
         this._sizeOf = $isfunction(options.sizeOf) ? options.sizeOf! : () => 1 ;
-        if ($isfunction(options.ttlOf)) { this._ttlOf = options.ttlOf! ; }
+        const lifeOf = _lifeOf(options) ;
+        if (lifeOf) { this._ttlFromValue = lifeOf ; }
         this.policy = $ok(options.policy) ? options.policy! : 'lru' ;
         this._kind = _policyKind(this.policy, options) ;
         if ($isfunction(options.onEvict)) { this._onEvict = options.onEvict! ; }
@@ -168,7 +175,7 @@ export class TSCache<K = any, V = any> {
         const previous = this._detachLive(key) ;
         if (previous && previous.value !== value && this._onEvict) { this._onEvict(key, previous.value, 'replaced') ; }
         let ttl = 0, expires = Infinity, now = 0 ;
-        if (this._ttl > 0 || this._ttlOf || $ok(options.expires) || $ok(options.ttl)) {
+        if (this._ttl > 0 || this._ttlFromValue || $ok(options.expires) || $ok(options.ttl)) {
             now = this._now() ;
             [ttl, expires] = this._lifetime(key, value, options, now) ;
         }
@@ -177,10 +184,10 @@ export class TSCache<K = any, V = any> {
             return false ;
         }
         this._makeRoom(size) ;
-        // a callback (onEvict() during the replacement or the evictions, ttlOf()) which sets this same key: the
+        // a callback (onEvict() during the replacement or the evictions, ttlFromValue()) which sets this same key: the
         // item it set is silently replaced, without callback (the set() which runs wins). Before 1.8.14, this
         // case left two items counted for the same key
-        if (this._onEvict || this._ttlOf) { this._detachLive(key) ; }
+        if (this._onEvict || this._ttlFromValue) { this._detachLive(key) ; }
         let e:TSCacheNode<K, V> ;
         if (this._kind === LFU) { e = this._newLFUNode(key, value, ttl, expires, size) ; }
         else { e = new TSCacheNode<K, V>(key, value, ttl, expires, size) ; this._append(e) ; }
@@ -270,17 +277,17 @@ export class TSCache<K = any, V = any> {
 
     // ===== private methods
     // the ttl (ms, used by the sliding expiration: 0 for an end date) and the expiration time (ms) of a new item
-    // in this order: the options of set(), the ttlOf() option, the ttl option
+    // in this order: the options of set(), the ttlFromValue() option, the ttl option
     private _lifetime(key:K, value:V, options:TSCacheSetOptions, now:number):[number, number] {
         if ($ok(options.expires)) {
             if ($ok(options.ttl)) { TSError.throw('TSCache.set(): ttl and expires options cannot be given together', { options:options }) ; }
             return [0, _expirationTime(options.expires!)] ;
         }
         if ($ok(options.ttl)) { return _ttlLifetime(_seconds('ttl', options.ttl), now) ; }
-        const life = this._ttlOf?.(value, key) ;
+        const life = this._ttlFromValue?.(value, key) ;
         if (life instanceof Date || life instanceof TSDate) { return [0, _expirationTime(life)] ; }
         if (!$ok(life)) { return _ttlLifetime(this._ttl, now) ; }
-        if (!$isnumber(life) || life! < 0) { TSError.throw('TSCache: ttlOf() must return a positive number of seconds, a Date or a TSDate', { key:key, life:life }) ; }
+        if (!$isnumber(life) || life! < 0) { TSError.throw('TSCache: ttlFromValue() must return a positive number of seconds, a Date or a TSDate', { key:key, life:life }) ; }
         return _ttlLifetime(life! * 1000, now) ;
     }
 
@@ -545,24 +552,47 @@ export function $clearcaches():void { for (const c of __caches.values()) { c.cle
 export function $removecaches():void { for (const name of __caches.keys()) { $removecache(name) ; } }
 
 // ===== memoized functions
-export interface TSMemoizeOptions<K, V> extends TSCacheOptions<K, V> {
+export interface TSMemoizeOptions<K, V> extends Omit<TSCacheOptions<K, V>, 'ttlFromValue' | 'ttlOf'> {
     key?:((...args:any[]) => K)|null ; // The key of the arguments (default: the first argument)
+    ttlFromValue?:((value:Awaited<V>, key:K) => Nullable<TSCacheLifetime>) | null ; // Life of a result (the resolved value for a promise)
+    /** @deprecated use ttlFromValue (ttlFromValue wins if both are given) */
+    ttlOf?:((value:Awaited<V>, key:K) => Nullable<TSCacheLifetime>) | null ;
 }
 
 /**
  * A function which caches the results of fn, the key of its arguments being given by the key option
  * (by default, the first argument: give a key function for a function with several arguments). A result
  * which is a rejected promise is removed from the cache. The cache of the function is its cache property.
+ * A result which is a promise is cached at once (simultaneous calls share it) with the ttl option, then
+ * ttlFromValue() is called with its resolved value: if it gives a life, the same promise is set again
+ * with this life (no onEvict() call, the value being the same; a life already over removes it).
+ * An error of ttlFromValue() at this time removes the promise from the cache.
+ *
+ *      const user = $memoize((id:string) => fetchUser(id), { maxCount:100, ttlFromValue:(u) => u ? 3600 : 30 }) ;
  */
 export function $memoize<F extends (...args:any[]) => any>(fn:F, options:TSMemoizeOptions<any, ReturnType<F>> = {}):F & { cache:TSCache<any, ReturnType<F>> } {
-    const cache = new TSCache<any, ReturnType<F>>(options) ;
+    const cache = new TSCache<any, ReturnType<F>>(options as TSCacheOptions<any, ReturnType<F>>) ; // a promise is never given to ttlFromValue() (see below)
     const keyOf = $isfunction(options.key) ? options.key! : (...args:any[]) => args[0] ;
+    const lifeOf = _lifeOf(options as TSCacheOptions<any, any>) ;
+    const promiseOptions:TSCacheSetOptions = { ttl:options.ttl ?? 0 } ; // the life of a pending promise, without lifeOf()
     const memoized = function(this:any, ...args:any[]):ReturnType<F> {
         const key = keyOf(...args) ;
         if (cache.has(key)) { return cache.get(key)! ; }
-        const v = fn.apply(this, args) ;
-        cache.set(key, v) ;
-        if (v instanceof Promise) { v.catch(() => { if (cache.peek(key) === v) { cache.delete(key) ; } }) ; }
+        const v:ReturnType<F> = fn.apply(this, args) ;
+        if (!((v as any) instanceof Promise)) { cache.set(key, v) ; return v ; }
+        const forget = () => { if (cache.peek(key) === v) { cache.delete(key) ; } } ;
+        if (!lifeOf) { cache.set(key, v) ; v.catch(forget) ; return v ; }
+        cache.set(key, v, promiseOptions) ;
+        v.then((r:any) => {
+            if (cache.peek(key) !== v) { return ; }
+            try {
+                const life = lifeOf(r, key) ;
+                if (!$ok(life)) { return ; }
+                // the same value: no 'replaced' eviction
+                cache.set(key, v, life instanceof Date || life instanceof TSDate ? { expires:life } : { ttl:life as number }) ;
+            }
+            catch { forget() ; }
+        }, forget) ;
         return v ;
     } as F & { cache:TSCache<any, ReturnType<F>> } ;
     memoized.cache = cache ;
@@ -570,6 +600,12 @@ export function $memoize<F extends (...args:any[]) => any>(fn:F, options:TSMemoi
 }
 
 // ===== private functions
+// the ttlFromValue() option, or its deprecated ttlOf() alias
+function _lifeOf<K, V>(options:TSCacheOptions<K, V>):((value:V, key:K) => Nullable<TSCacheLifetime>) | undefined {
+    if ($isfunction(options.ttlFromValue)) { return options.ttlFromValue! ; }
+    return $isfunction(options.ttlOf) ? options.ttlOf! : undefined ; // NOSONAR: deprecated alias kept for compatibility
+}
+
 function _emptyStats():TSCacheStats { return { hits:0, misses:0, evictions:0, expirations:0, loads:0 } ; }
 
 // the internal kind of a policy

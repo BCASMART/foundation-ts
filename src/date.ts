@@ -1,10 +1,15 @@
 import { Comparison, Same } from "./types";
-import { TSMaxTimeStamp, TSMinTimeStamp } from "./datecore";
-import { TSDate, __timeBetweenDates, __isInvalidDate, $timestamp } from "./tsdate";
+
+// core imports
+import { __jsDateDescription, __jsDateTimestamp } from "./datecore";
+import { $numcompare } from "./core";
+import { $declareAccessor, $declareMethods } from "./object";
+
+// other foundation imports
+import { $datecompare, DateCompareable } from "./compare";
 import { $components, TSDateComp } from "./tsdatecomp";
 import { TSObject } from "./tsobject";
-import { $datecompare, $numcompare, DateCompareable } from "./compare";
-import { $declareAccessor, $declareMethods } from "./object";
+import { TSDate, __timeBetweenDates } from "./tsdate";
 
 // returns time in seconds between two dates
 // WARNING: time between system Date objects takes TZ and DST into account and, as it should, TSDate does not 
@@ -36,13 +41,12 @@ declare global {
 // and node's util.inspect(), where toISOString() throws) and its timestamp is NaN (like its getTime()).
 // A valid Date out of the TSDate bounds has its timestamp clamped to [TSMinTimeStamp, TSMaxTimeStamp]
 $declareMethods(Date, {
-    leafInspect(this:Date):string { return __isInvalidDate(this) ? 'Invalid Date' : this.toISOString() ; },
+    leafInspect(this:Date):string { return __jsDateDescription(this) ; },
 }) ;
 
 $declareAccessor(Date, { element:'timestamp', configurable:true, getter:function(this:Date):any { 
-    if (__isInvalidDate(this)) { return Number.NaN ; }
-    const c = $components(this) ; // $timestamp() and not $components2timestamp(), which refuses the years out of the TSDate bounds
-    return Math.min(Math.max(TSMinTimeStamp, $timestamp(c.year, c.month, c.day, c.hour, c.minute, c.second)), TSMaxTimeStamp) ; 
+    // not a Date (eg. Date.prototype itself): $components() throws its TSError, as it always did
+    return this instanceof Date ? __jsDateTimestamp(this) : $components(this) ; 
 }})
 
 $declareMethods(Date, {

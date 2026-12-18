@@ -1,5 +1,5 @@
 import { $isuuid, $ok } from "../src/commons";
-import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider, SHA3224, SHA3256, SHA3384, SHA3512, $sha3224, $sha3256, $sha3384, $sha3512, $hmac, $slowhmac, $timingSafeEqual } from "../src/crypto";
+import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider, SHA3224, SHA3256, SHA3384, SHA3512, $sha3224, $sha3256, $sha3384, $sha3512, $hmac, $slowhmac, $timingSafeEqual, $sealedEncrypt, $sealedDecrypt } from "../src/crypto";
 import { TSTest } from "../src/tstester";
 import { TSDictionary, UUIDv1, UUIDv4 } from "../src/types";
 import { TSData } from "../src/tsdata";
@@ -379,6 +379,25 @@ export const cryptoGroups = [
             const wxyz = ['w', 'x', 'y', 'z'].reduce((sum, c) => sum + (counts.get(c) ?? 0), 0) ;
             t.expect1(wxyz / expected).gt(0.96) ;     // more than 4 standard deviations from the biased ratio
             t.expect2(wxyz / expected).lt(1.04) ;
+
+            // the specials string contained '-' twice (it was drawn twice as often as the other specials)
+            const specials = new Map<string, number>() ;
+            for (let i = 0 ; i < 1000 ; i++) {
+                for (const c of $password(64, { usesSpecials:true })) { specials.set(c, (specials.get(c) ?? 0) + 1) ; }
+            }
+            t.expect3(specials.size).is(22) ;
+            const dashRatio = (specials.get('-') ?? 0) / (64000 / 22) ;
+            t.expect4(dashRatio).gt(0.9) ;    // more than 5 standard deviations, the biased ratio was ~1.9
+            t.expect5(dashRatio).lt(1.1) ;
+
+            // the free characters were drawn from a random kind (a digit was more than 2 times as likely as a letter)
+            let digits = 0 ;
+            for (let i = 0 ; i < 1000 ; i++) {
+                for (const c of $password(64, { usesLowercase:true, usesUppercase:true, usesDigits:true, usesSpecials:true })) { if (c >= '0' && c <= '9') { digits++ ; } }
+            }
+            const digitsRatio = digits / (1000 * (1 + 60 * 10 / 84)) ;    // one guaranteed digit, then 10 digits among 84 characters
+            t.expect6(digitsRatio).gt(0.95) ; // more than 5 standard deviations, the biased ratio was ~1.96
+            t.expect7(digitsRatio).lt(1.05) ;
         })
 
         group.unary("$shuffle() function and Array.shuffle() method", async (t) => {
@@ -615,6 +634,14 @@ export const cryptoGroups = [
             const opts = {} ;
             t.expect4(/^[a-z]{8}$/.test($password(8, opts))).true() ;   // lowercase letters by default
             t.expect5(opts).is({}) ;                               // the given options used to be modified
+
+            const unambiguous = { usesLowercase:true, usesUppercase:true, usesDigits:true, usesSpecials:true, excludesAmbiguous:true } ;
+            let failures = 0 ;
+            for (let i = 0 ; i < 1000 ; i++) {
+                const len = 4 + i % 61, p = $password(len, unambiguous) ;
+                if (p.length !== len || /[lIoO01]/.test(p) || !/[a-z]/.test(p) || !/[A-Z]/.test(p) || !/\d/.test(p) || !/[^a-zA-Z\d]/.test(p)) { failures++ ; }
+            }
+            t.expect6(failures).is(0) ;
         }) ;
 
         group.unary("$encrypt() failure returns null without logging", async (t) => {
@@ -917,8 +944,124 @@ export const cryptoGroups = [
             ]).is([true, false, false, false, false, true]) ;
             t.expectA(() => $timingSafeEqual([1, 300] as any, 'a')).toThrow() ;
         }) ;
-    })
+    }),
+    TSTest.group("Authenticated encryption: $sealedEncrypt() / $sealedDecrypt() (1.8.16)", async (group) => {
+        const key = "my32octetskeyforcryptingZPOL1na0", key16 = "crypt16octetskey", text = "  café €  " ;
+        const utf8 = { encoding:'utf8' as const } ;
+        const hexa = (b:Uint8Array) => Buffer.from(b).toString('hex').toUpperCase() ;
+
+        group.unary("round trips: text and bytes, AES256 and AES128, hexa and TSData outputs", async (t) => {
+            const sealed = $sealedEncrypt(text, key, utf8) as string ;
+            t.expect0(sealed.length).is(2 * (1 + 16 + 16 + 32)) ;                // 13 UTF-8 bytes: one encrypted block
+            t.expect1(sealed.slice(0, 2) + (sealed === sealed.toUpperCase())).is('01true') ;   // version, uppercase hexa
+            t.expect2($sealedDecrypt(sealed, key, utf8)).is(text) ;
+            t.expect3($sealedDecrypt(' \t' + sealed + '\r\n', key, utf8)).is(text) ;   // white spaces around an hexa source
+            t.expect4($sealedEncrypt(text, key, utf8)).isnot(sealed) ;                 // random initialization vector
+
+            const bytes = Uint8Array.from({ length:40 }, (_, i) => (i * 37) & 0xFF) ;
+            const opts = { algorithm:AES128, dataOutput:true } ;
+            const data = $sealedEncrypt(new TSData(bytes), Buffer.from(key16), opts) as TSData ;
+            t.expect5(data instanceof TSData).true() ;
+            t.expect6(data.length).is(($encrypt(bytes, key16, opts) as TSData).length + 33) ;
+            t.expect7(hexa(($sealedDecrypt(data, key16, opts) as TSData).mutableBuffer)).is(hexa(bytes)) ;
+            t.expect8(hexa(($sealedDecrypt(data.hexaString(true), key16, opts) as TSData).mutableBuffer)).is(hexa(bytes)) ;
+        }) ;
+
+        group.unary("fixed vectors (IV 00…0F) freeze the format and the key derivation", async (t) => {
+            $setCryptoProvider({ randomBytes:(n) => Uint8Array.from({ length:n }, (_, i) => i) }) ;
+            try {
+                t.expect0($sealedEncrypt('foundation-ts', key)).is(__sealedVector256) ;
+                t.expect1($sealedEncrypt('foundation-ts', key16, { algorithm:AES128 })).is(__sealedVector128) ;
+            }
+            finally { $setCryptoProvider(null) ; }
+            t.expect2($sealedDecrypt(__sealedVector256, key)).is('foundation-ts') ;
+            t.expect3($sealedDecrypt(__sealedVector128, key16, { algorithm:AES128 })).is('foundation-ts') ;
+        }) ;
+
+        group.unary("any modification, a wrong key or a bad message gives null", async (t) => {
+            const sealed = Buffer.from($sealedEncrypt(text, key, utf8) as string, 'hex') ;
+            const flipped = (i:number) => { const b = Buffer.from(sealed) ; b[i] ^= 0x10 ; return b ; } ;
+            // version, IV, encrypted data, tag
+            t.expect0([0, 5, 20, sealed.length - 1].map(i => $sealedDecrypt(flipped(i), key, utf8))).is([null, null, null, null]) ;
+            t.expect1([
+                sealed.subarray(0, sealed.length - 1), sealed.subarray(0, sealed.length - 16),   // truncated
+                Buffer.concat([sealed, Buffer.alloc(1)]), Buffer.concat([sealed, Buffer.alloc(16)])  // lengthened
+            ].map(b => $sealedDecrypt(b, key, utf8))).is([null, null, null, null]) ;
+            t.expect2($sealedDecrypt(sealed, "my32octetskeyforcryptingZPOL1na1", utf8)).null() ;  // wrong key
+            t.expect3($sealedDecrypt(sealed, key16, utf8)).null() ;                               // key of a wrong length
+            t.expect4($sealedEncrypt(text, key, { ...utf8, algorithm:AES128 })).null() ;
+
+            // an unknown version with a valid tag (MAC key derived as documented: resealing the original gives it back)
+            const macKey = $hmac('foundation-ts sealed v1 mac', key, SHA256, { dataOutput:true }) as Uint8Array ;
+            const retagged = (body:Uint8Array) => Buffer.concat([body, $hmac(body, macKey, SHA256, { dataOutput:true }) as Uint8Array]) ;
+            const v2 = Buffer.from(sealed.subarray(0, -32)) ; v2[0] = 2 ;
+            t.expect5(retagged(sealed.subarray(0, -32))).is(sealed) ;
+            t.expect6($sealedDecrypt(retagged(v2), key, utf8)).null() ;
+
+            t.expect7($sealedDecrypt($encrypt(text, key, utf8) as string, key, utf8)).null() ;    // not a sealed message
+            t.expect8($sealedDecrypt(sealed, key, { encoding:'ascii' })).null() ;                // not an ASCII text
+            t.expect9($sealedEncrypt('', key)).null() ;
+        }) ;
+
+        group.unary("a character which the encoding cannot write is a TSError", async (t) => {
+            t.expect0(() => $sealedEncrypt(text, key)).toThrow(/^\$sealedEncrypt\(\): character U\+20AC/) ;
+            t.expect1(() => $sealedDecrypt('00', '€'.repeat(32))).toThrow(/^\$sealedDecrypt\(\): character U\+20AC/) ;
+        }) ;
+    }) ,
+    TSTest.group("Pure TS SHA-224/256 and SHA-3 at the block boundaries (1.8.16)", async (group) => {
+        // (i * 31 + 7) & 255 bytes, digests computed with node createHash()
+        const pattern = (n:number) => Uint8Array.from({ length:n }, (_, i) => (i * 31 + 7) & 255) ;
+
+        group.unary("SHA-256 around the 64 bytes blocks and the 56 bytes padding limit", async (t) => {
+            const v:TSDictionary<string> = {
+                55:'8aa994584139d128848eeebc4e815639ba5ab6e6e39574195a63ac4f14f7c43b', 56:'ad574708f75c044c9b85de64cb568ee7711ff4f36448c6242f053ba8f6cc2b63',
+                63:'280ed3e8ff1df845b2e7dfe6ac6cee817bef20e783cc65abc41b818b4d2fe076', 64:'c6ab9724ade5b6a7a1edfffb12f3aa9181351355af8fd08c919952ad211339dd',
+                65:'788367c73c7ddf4c53f65e68cc0d943e6227ab55b0e78ba63ace822b1c6301c0', 119:'3d610547d68216dedf7435a4fb6260353911f6b3fd3f18805ddb8be285d726fe',
+                120:'1f80156a804cb7862ad113e8200e9d74499723e7c7854d5f48776d3148e09656', 128:'cc548ca2dec1f6fe4f58b2e27aa9c7521607df1130d140b55a4dad0665302356'
+            } ;
+            for (const [n, d] of Object.entries(v)) {
+                const m = pattern(Number(n)) ;
+                t.expect(TSCrypto.sha256String(m), `s${n}`).is(d) ;
+                t.expect(_hex(TSCrypto.sha256(m)), `d${n}`).is(d) ;
+                t.expect($sha256(m), `f${n}`).is(d) ;
+            }
+        }) ;
+
+        group.unary("SHA-224 and SHA-256: lengths 0 to 300 at byte offsets 0 to 7", async (t) => {
+            const m = new Uint8Array(308) ;
+            for (let i = 0 ; i < m.length ; i++) { m[i] = (i * 167 + 13) & 255 ; }
+            let all224 = '', all256 = '' ;
+            for (let len = 0 ; len <= 300 ; len++) {
+                const sub = m.subarray(len % 8, len % 8 + len) ;
+                all224 += TSCrypto.sha224String(sub) ;
+                all256 += TSCrypto.sha256String(sub) ;
+            }
+            // SHA-256 of the concatenated hexa digests
+            t.expect0(TSCrypto.sha256String(Buffer.from(all224))).is('48a765dfc73dbf76bab72193eb2da4f2251e20ca2a2c689659707b1a5bfbd4bb') ;
+            t.expect1(TSCrypto.sha256String(Buffer.from(all256))).is('79de172029602ad7809d53b940efb0e2bea694d1421ae5a98c57deb3b35ff3d1') ;
+        }) ;
+
+        group.unary("SHA-3: lengths k x rate - 1, k x rate and k x rate + 1 (k = 1 to 3)", async (t) => {
+            const v:TSDictionary<string[]> = {
+                SHA3224: ['cebd5e21a7cf837343b82f921dcdb51b20e94a30fa97241cb59d859a','3ce60a8c0c0455d78859a85f69a988499f50f34404b7552fb72244f3','62eb48af0677968d04a8b23cfb27e516af1b3126c2cd9900f290c5e8','19a05ad7642ef7ab6787d727a1638f6f21e7d73fbe51e48bad80cec3','bd6b4ce442317a159c28b3b4cc481c040a9c8a4ca1e626fc1e41d7d9','cec72ecf021b16015e68e9f2d9d0802e96e10b9f0900dc38ca4e006c','2f2bb8cea1a290d852c755af308e79bed3c053151bd92b2fa28cebb8','4f132fed93eff74d7de3aeb73b0c1f4298da8cb85888f8fb1ef9d10d','88c2e63f651fcb40fcac5121cfe72b2814b2b0e4a05d94e6b87e8a3a'],
+                SHA3256: ['27177c35076523ab12bf3c60c7e340ac833bee9017b0b9d273d25f1bc8759ce1','bf55dd8c0b4dd0f226d019f9b85d74e3d77cd13409e1306665a44cc688a93d6e','b88ad98270115d9a7d164a81476b4b1c999eac7a9b67cfe013c365496a599e11','0a4ee8fd7f5dc6285c6e3901fd80a20e0fed1d40e0bfb6e01b22b822e5b71009','b323515ec9ee619c2c497029753e8a92bb26ef831e9523799cc7b0bfe3f912aa','b6ab1e9b93e1e9fce42f918be7ba286f26c2c5513187a42a8eb666262fc97bed','9a340787800a2df0f6cd0135f28eb5cc84d9baadb4fa548704ac453670900c0f','b1afc0b37bf7992be9929595ac56f660f214f78f5484feaf01b03fb190184d8f','0f2cb57ed1d4d0f1cddd53228e0e80d90021f88b54a473a7ac9ad3ca0fcf3a2f'],
+                SHA3384: ['89d3106193588af14d213f1c255f5c41d777c9343d93f761a1f3a62e6bf71e8e0487af222ab85777de9700043b5f9bbc','4f31c05e040f370e5a5fed88aade66aea3224117cdabc87510439766e595091c87ec72f91045d3a637f360ba957f14e9','e146b047ccae1f418cc3816d4ee139ce0a639b9f6d062e78b20fd0b00706e50cf1acd34b728c0729f804dd7a819a81b8','4610ff9e223c44853350b92192c971e50c3209ab94694acf426dfc996ff8b6713617c364d0eeac01b31219f50c3e0996','ce5577e140757f1a4248e4dd53615f6ba83cf061bfb6b5941cc9a58bc34f2bba8f75de4ebca5df1ef80401778e8b2939','003a500b72b97e9f47fc1727d512d096a1762cf7bd514ae24845354b87623554a645dd2ca40a65f54f54bb1da2407ec0','155f4362b77a3b28f4bb257e4945cd4586c88de5e67ef1be7d958c24e532baba08461db353c8f62d22c55f1c81d72f90','175c4c30fe15b44c6374d135a5dc208d72bb782ac03df806ba06e18806ea5d026949acd3db19656110b6d61e099f7e77','8a0580b92655aac390aa6b722b3972640939d185dd5046f8e73b3ef1ae3c91f5cbe1abb70891398e315351ae532b5519'],
+                SHA3512: ['15e93a11d76e7f88387b7aff41ec4e220da38c1bfb86ae472321667489308ad1b8b1aa6e2c3413a9e6d558381f27e62177924b53af5c5bcbfaed6e3b42b4105c','9032e99e709fc9205b3f5f15f68f4f02f5afa4ffbed99628ad385247be2b492d82cf4e7871339535baf2424443100cff38587507401d0f241e5006a474788726','8d24425518611222be23bf73f200e9bb9985b21143ddc579c6884cdf6137122477e039b8c174fcfd9df773459c9b048edc855fcd5bccbee8c6533556113f7ecd','f5936fb3d32236ec8e833628620036519d05a5a5e018737d6fe601b665e88a183f1aaff742f017690a82c6e667c2b3232439967329a9f80646df439c97bbf8e1','325163bfe34550a34c220034f05427f523a2f9c23f8a1dda8c52543559b4a3977f6b1c4eae10e219cb0b6f82bd0f8625e44cd750db06e1a808f864a9777b097a','0b9d4c5626ad8d86d0b513b69f32a1e5fc441a5d641b96dab364fa748c555baffe90d3414c912c3a5b6f0b790a1d40f28f3c89167a9dbd5310ba5f55a8c7adb6','fb844b14258fa491fae041ebd7c2a93df47add7e2110b39403902dbff678da7e160593f809ad53d07a2b34df50f23fc4b61ea4c4ea1f3b6efdae94d7212998ca','278b1480c49e65d0e82d2b6fe20d1be6b098084de74c6e91a538f0240f5392d959b1b28f9944bc560cd52f1a445f12b6dd16e1cafda062629b3296140fefb1c6','629ea80e3014da0427c32f90c158b61ebb45cbc4066e292484a41ea2a737d9102d2a5ea4d3b098fd63d20e3031a16a13f2f17fc48a613b5b161c37f414bd7e9e']
+            } ;
+            const rates:TSDictionary<number> = { SHA3224:144, SHA3256:136, SHA3384:104, SHA3512:72 } ;
+            for (const h of __sha3) {
+                const r = rates[h.method] ;
+                const lengths = [r - 1, r, r + 1, 2*r - 1, 2*r, 2*r + 1, 3*r - 1, 3*r, 3*r + 1] ;
+                t.expect(lengths.map(n => h.str(pattern(n))), `s${h.bits}`).is(v[h.method]) ;
+                t.expect(lengths.map(n => _hex(h.data(pattern(n)))), `d${h.bits}`).is(v[h.method]) ;
+            }
+        }) ;
+    }) ,
 ] ;
+
+// $sealedEncrypt('foundation-ts') with the IV 000102…0F and the AES256 / AES128 keys of the group (computed with node crypto from the documented format)
+const __sealedVector256 = '01000102030405060708090A0B0C0D0E0F66D8FDEC2B2110821688FDB1ED008BF5D78984A8E882F90BF46ECCE2F5D11C8695A34C90A5C05ED2AFFA0EA6035DDECF' ;
+const __sealedVector128 = '01000102030405060708090A0B0C0D0E0F5ACAABF13338295200A6F1645EBD723C320FB1E84333739A76A8BDC4DFAF53EF7F62541244A489BFC8087E0C1BED4F2E' ;
 
 // SHA-3 hash functions (1.8.15)
 const __sha3 = [
