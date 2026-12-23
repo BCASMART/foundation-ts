@@ -7,17 +7,18 @@ import { NonNullFields, Nullable, StringDictionary, TSDataLike, TSDictionary, ui
 
 // core imports
 import { $tounsigned, $unsigned } from './numbercore';
-import { __uuidV1Regex, __uuidV4Regex } from './stringcore';
+import { $lines, __uuidV1Regex, __uuidV4Regex } from './stringcore';
 import { $ftrim, $isnumber, $isstring, $isunsigned, $length, $ok, $strlen, $value } from './core';
 import { __hex1 } from './string_tables';
 import { TSError } from './tserrors';
 import { $declareMethods, $freeze } from './object';
 
 // other foundation imports
-import { $bufferFromBytes, $bufferFromHexaString, $uint8ArrayFromBytes, __bufferFromDataLike, __hexaFirst, __hexaLast, __uint8ArrayFromDataLike, __uint8ArrayFromStringOrDataLike } from './data';
+import { $bufferFromBytes, $bufferFromHexaString, $encodeBase64, $uint8ArrayFromBytes, __bufferFromDataLike, __decodeBase64OrNull, __hexaFirst, __hexaLast, __uint8ArrayFromDataLike, __uint8ArrayFromStringOrDataLike } from './data';
 import { $charset, EncodingOrCharset, TSCharset } from './tscharset';
 import { TSData } from './tsdata';
 import { TSCrypto } from './tscrypto';
+import { __digestLengthError, __pssArguments, __signatureAlgorithm, __signatureFailure, __signatureResult, __verifyDeducedSignature, __verifyECDSA, __verifyRSAPKCS1, __verifyRSAPSS } from './signaturecore';
 
 export type  HashMethod = 'SHA224' | 'SHA256' | 'SHA384' | 'SHA512' | 'SHA1' | 'SHA3224' | 'SHA3256' | 'SHA3384' | 'SHA3512' ;
 export const SHA224:HashMethod = 'SHA224' ;
@@ -165,9 +166,10 @@ export type $encryptOptions = TSEncryptOptions ;
 // default output is an hexa string. A string source or key character which opts.encoding / opts.keyEncoding
 // (binary by default, 'utf8' for any text) cannot write is a TSError. Returns null for an empty source,
 // a key of a wrong length or an encryption failure (see TSEncryptOptions)
+// outside Node.js, a crypto provider giving createCipheriv() / createDecipheriv() is needed ($setCryptoProvider())
 export function $encrypt(src: string | TSDataLike, skey: string | TSDataLike, opts?: Nullable<TSEncryptOptions>):  TSData | string | null {
     if (!_cipherAvailable()) {
-        TSError.throw(`$encrypt() : function createCipheriv() is not available in your system.`, { source:src, options:opts }) ;
+        _throwNoCipher('$encrypt()', false, { source:src, options:opts }) ;
     }
 
     const [charset, key, algo] = _charsetKeyAndAlgo('$encrypt()', skey, opts);
@@ -205,7 +207,7 @@ export type $decryptOptions = TSDecryptOptions ;
 // AES-CBC does not detect a modified source: use $sealedEncrypt() / $sealedDecrypt() to check its integrity
 export function $decrypt(source: string|TSDataLike, skey: string | TSDataLike, opts?: Nullable<TSDecryptOptions>): TSData | string | null {
     if (!_decipherAvailable()) {
-        TSError.throw(`$decrypt() : function createDecipheriv() is not available in your system.`, { source:source, options:opts }) ;
+        _throwNoCipher('$decrypt()', true, { source:source, options:opts }) ;
     }
 
     const hasVector = !opts?.noInitializationVector ;
@@ -281,9 +283,10 @@ type TSSealedOutput = TSData | string | null ;
 // default output is an uppercase hexa string (a TSData with opts.dataOutput). A string source or key character
 // which opts.encoding / opts.keyEncoding (binary by default, 'utf8' for any text) cannot write is a TSError.
 // Returns null for an empty source, a key of a wrong length or an encryption failure
+// outside Node.js, a crypto provider giving createCipheriv() / createDecipheriv() is needed ($setCryptoProvider())
 export function $sealedEncrypt(src: string | TSDataLike, skey: string | TSDataLike, opts?: Nullable<TSSealedEncryptOptions>): TSSealedOutput {
     if (!_cipherAvailable()) {
-        TSError.throw(`$sealedEncrypt(): function createCipheriv() is not available in your system.`, { source:src, options:opts }) ;
+        _throwNoCipher('$sealedEncrypt()', false, { source:src, options:opts }) ;
     }
     const [charset, key, algo] = _charsetKeyAndAlgo('$sealedEncrypt()', skey, opts) ;
     if (!charset) { return null ; }
@@ -315,7 +318,7 @@ export function $sealedEncrypt(src: string | TSDataLike, skey: string | TSDataLi
 // character which opts.keyEncoding cannot write is a TSError
 export function $sealedDecrypt(source: string | TSDataLike, skey: string | TSDataLike, opts?: Nullable<TSSealedDecryptOptions>): TSSealedOutput {
     if (!_decipherAvailable()) {
-        TSError.throw(`$sealedDecrypt(): function createDecipheriv() is not available in your system.`, { source:source, options:opts }) ;
+        _throwNoCipher('$sealedDecrypt()', true, { source:source, options:opts }) ;
     }
     const [charset, key, algo] = _charsetKeyAndAlgo('$sealedDecrypt()', skey, opts) ;
 
@@ -672,6 +675,112 @@ export function $sha3512(source:Nullable<TSDataLike>, dataoutput?:Nullable<boole
     return !dataoutput ? TSCrypto.sha3512String(buf) : TSCrypto.sha3512(buf) ;
 }
 
+// RSASSA-PKCS1-v1_5 verification (RFC 8017 §8.2.2) in pure TypeScript. 
+// The expected encoded message 00 01 FF…FF 00 ‖ DigestInfo ‖ hash is rebuilt and compared, with the DigestInfo parameters NULL or absent.
+// publicKeyInfo is a DER SubjectPublicKeyInfo (rsaEncryption). 
+// Default method is SHA256. 
+// An unknown method or any malformed or non matching input gives false, with one short reason pushed in errors.
+// A plain array with a non byte element throws a TSError
+export function $verifyRSASignature(publicKeyInfo:TSDataLike, signature:TSDataLike, data:TSDataLike, method?:Nullable<HashMethod>, errors?:Nullable<string[]>):boolean {
+    return _verifyRSAPKCS1(_signatureInput('$verifyRSASignature()', publicKeyInfo, signature, data, false), method, errors) ;
+}
+
+export interface TSRSAPSSOptions {
+    method?:HashMethod | null ;            // default SHA256
+    mgfMethod?:HashMethod | null ;         // MGF1 hash method, default: method
+    saltLength?:number | 'auto' | null ;   // default 'auto': the salt length is recovered from the signature
+    errors?:string[] | null ;              // one short reason pushed when the verification fails
+}
+
+// RSASSA-PSS verification (RFC 8017 §8.1.2, EMSA-PSS-VERIFY with MGF1) in pure TypeScript. 
+// publicKeyInfo is a DER SubjectPublicKeyInfo of an rsaEncryption or id-RSASSA-PSS key (the RSASSA-PSS-params of the key are ignored).
+// An invalid option or any malformed or non matching input gives false with one short reasonpushed in opts.errors.
+// A plain array with a non byte element throws a TSError
+export function $verifyRSAPSSSignature(publicKeyInfo:TSDataLike, signature:TSDataLike, data:TSDataLike, opts?:Nullable<TSRSAPSSOptions>):boolean {
+    return _verifyRSAPSS(_signatureInput('$verifyRSAPSSSignature()', publicKeyInfo, signature, data, false), opts) ;
+}
+
+// ECDSA verification (FIPS 186-4 §6.4, SEC 1 §4.1.4) in pure TypeScript, on the NIST curves P-256, P-384 and P-521. 
+// publicKeyInfo is a DER SubjectPublicKeyInfo (id-ecPublicKey with a named curve, uncompressed or compressed point, always validated). 
+// The signature is a DER ECDSA-Sig-Value if the whole signature is one, else a raw r ‖ s (IEEE P1363).
+// High S values are accepted. The default method is SHA256, an unknown method or any malformed or non matching input gives false 
+// with one short reason pushed in errors
+// A plain array with a non byte element throws a TSError
+export function $verifyECDSASignature(publicKeyInfo:TSDataLike, signature:TSDataLike, data:TSDataLike, method?:Nullable<HashMethod>, errors?:Nullable<string[]>):boolean {
+    return _verifyECDSA(_signatureInput('$verifyECDSASignature()', publicKeyInfo, signature, data, false), method, errors) ;
+}
+
+export type TSSignatureScheme = 'RSA-PKCS1' | 'RSA-PSS' | 'ECDSA' ;
+export interface TSSignatureAlgorithm { 
+    scheme:TSSignatureScheme ; 
+    method?:HashMethod ; 
+    mgfMethod?:HashMethod ; 
+    saltLength?:number ; 
+}
+
+// the signature algorithm of an X.509 / CMS OID string (eg. '1.2.840.113549.1.1.11') or DER AlgorithmIdentifier (OID and
+// parameters: the RSASSA-PSS-params are read, an empty SEQUENCE gives SHA-1, MGF1 with SHA-1 and 20). null if it is unknown or malformed
+export function $signatureAlgorithm(algorithm:string|TSDataLike):TSSignatureAlgorithm|null {
+    const ret = __signatureAlgorithm($isstring(algorithm) ? algorithm : __uint8ArrayFromDataLike('$signatureAlgorithm()', algorithm)) ;
+    return $isstring(ret) ? null : ret ;
+}
+
+// verification when the signature algorithm is unknown: the scheme is deduced from the key (EC, id-RSASSA-PSS with its parameters)
+// and from the signature for an rsaEncryption key (PKCS#1 v1.5, else PSS with MGF1 by method and a recovered salt), method is SHA256 by default.
+// When the algorithm is known (CMS, X.509), use $signatureAlgorithm() and the dedicated functions (they take the RSA-PSS parameters into account)
+export function $verifySignature(publicKeyInfo:TSDataLike, signature:TSDataLike, data:TSDataLike, method?:Nullable<HashMethod>, errors?:Nullable<string[]>):boolean {
+    return _verifyDeduced(_signatureInput('$verifySignature()', publicKeyInfo, signature, data, false), method, errors) ;
+}
+
+// The same verifications for an already computed digest (eg. by a smart card or a QSCD signing an external hash):
+// the digest length must be the one of the method (else false with a reason pushed in errors), the rest is unchanged
+export function $verifyRSADigestSignature(publicKeyInfo:TSDataLike, signature:TSDataLike, digest:TSDataLike, method?:Nullable<HashMethod>, errors?:Nullable<string[]>):boolean
+{ return _verifyRSAPKCS1(_signatureInput('$verifyRSADigestSignature()', publicKeyInfo, signature, digest, true), method, errors) ; }
+
+export function $verifyRSAPSSDigestSignature(publicKeyInfo:TSDataLike, signature:TSDataLike, digest:TSDataLike, opts?:Nullable<TSRSAPSSOptions>):boolean
+{ return _verifyRSAPSS(_signatureInput('$verifyRSAPSSDigestSignature()', publicKeyInfo, signature, digest, true), opts) ; }
+
+export function $verifyECDSADigestSignature(publicKeyInfo:TSDataLike, signature:TSDataLike, digest:TSDataLike, method?:Nullable<HashMethod>, errors?:Nullable<string[]>):boolean
+{ return _verifyECDSA(_signatureInput('$verifyECDSADigestSignature()', publicKeyInfo, signature, digest, true), method, errors) ; }
+
+export function $verifyDigestSignature(publicKeyInfo:TSDataLike, signature:TSDataLike, digest:TSDataLike, method?:Nullable<HashMethod>, errors?:Nullable<string[]>):boolean
+{ return _verifyDeduced(_signatureInput('$verifyDigestSignature()', publicKeyInfo, signature, digest, true), method, errors) ; }
+
+// DER bytes => PEM text (RFC 7468): '-----BEGIN <label>-----', base64 lines of 64 characters, '-----END <label>-----', each
+// line ended by '\n' (like OpenSSL and Node.js). The label (eg. 'CERTIFICATE', 'PUBLIC KEY', 'PRIVATE KEY', 'CMS', 'X509 CRL') is
+// printable ASCII with a single '-' or space between two other characters (RFC 7468): an invalid label is a TSError.
+// An empty der gives an empty body
+export function $der2pem(label:string, der:TSDataLike):string {
+    const bytes = __uint8ArrayFromDataLike('$der2pem()', der) ;
+    if (!_isPEMLabel(label)) { TSError.throw(`$der2pem(): invalid PEM label '${label}'`, { label:label }) ; }
+    const base64 = $encodeBase64(bytes) ;
+    const lines = [`-----BEGIN ${label}-----`] ;
+    for (let i = 0 ; i < base64.length ; i += 64) { lines.push(base64.slice(i, i + 64)) ; }
+    lines.push(`-----END ${label}-----`, '') ;
+    return lines.join('\n') ;
+}
+
+// PEM text => DER bytes of the first block (with this label if given, the other blocks are skipped), or null. Lax parsing
+// (RFC 7468 §3): the text before the BEGIN line and after the END line is ignored, CR, LF or CRLF line endings, spaces, tabs
+// and line breaks anywhere in the base64; the END label must be the BEGIN one. The base64 is strictly decoded (an invalid
+// character or a bad padding gives null). 
+// The RFC 1421 headers of the encrypted keys) are not supported and null is returned.
+export function $pem2der(pem:string, label?:Nullable<string>):Uint8Array|null {
+    label = $ftrim(label) ;
+    const wanted = label.length > 0 ? label : null ;
+    const lines = $lines(pem, true) ; // CR, LF or CRLF
+    let i = 0 ;
+    while (i < lines.length) {
+        const begin = _pemBoundary(lines[i], 'BEGIN') ;
+        if (!$ok(begin)) { i++ ; continue ; }
+        const end = _pemEnd(lines, i + 1) ;
+        if (end < 0 || _pemBoundary(lines[end], 'END') !== begin) { return null ; }
+        if (!$ok(wanted) || begin === wanted) { return _pemBody(lines.slice(i + 1, end)) ; }
+        i = end + 1 ;
+    }
+    return null ;
+}
+
 // ================= private functions =================
 
 const __TSEncryptKeyLength:TSDictionary<number> = {
@@ -824,11 +933,17 @@ function _createCipher(decrypt:boolean, algo:string, key:Uint8Array, iv:Uint8Arr
 }
 
 function _cipherAvailable():boolean {
-    return $ok(_providerFn('createCipheriv')) || createCipheriv !== undefined ;
+    return $ok(_providerFn('createCipheriv')) || typeof createCipheriv === 'function' ;
 }
 
 function _decipherAvailable():boolean {
-    return $ok(_providerFn('createDecipheriv')) || createDecipheriv !== undefined ;
+    return $ok(_providerFn('createDecipheriv')) || typeof createDecipheriv === 'function' ;
+}
+
+// outside Node.js (eg. in a browser bundle where 'crypto' is empty), AES-CBC needs a crypto provider
+function _throwNoCipher(fn:string, decrypt:boolean, info:TSDictionary):never {
+    const needed = decrypt ? 'createDecipheriv' : 'createCipheriv' ;
+    TSError.throw(`${fn}: AES-CBC needs a ${needed}() function. Outside Node.js, give it with $setCryptoProvider({ ${needed}:… }) (eg. from crypto-browserify).`, info) ;
 }
 
 
@@ -869,4 +984,90 @@ function _openSealed(sealed:Buffer, key:Uint8Array, algo:string):TSData|null {
     const decrypted = new TSData(decipher.update(sealed.subarray(__TSSealedHeaderLength, end))) ;
     decrypted.appendBytes(decipher.final()) ;
     return decrypted ;
+}
+
+// ================= signature verification (see signaturecore.ts) =================
+
+// the converted arguments of a verification: source is the data, or its digest when prehashed
+interface TSSignatureInput { fn:string, spki:Uint8Array, sig:Uint8Array, source:Uint8Array, prehashed:boolean }
+
+function _signatureInput(fn:string, publicKeyInfo:TSDataLike, signature:TSDataLike, source:TSDataLike, prehashed:boolean):TSSignatureInput {
+    const [spki, sig] = [__uint8ArrayFromDataLike(fn, publicKeyInfo), __uint8ArrayFromDataLike(fn, signature)] ;
+    return { fn:fn, spki:spki, sig:sig, source:__uint8ArrayFromDataLike(fn, source), prehashed:prehashed } ;
+}
+
+// the digest of the data by method (a known one), or the given digest if its length is the one of method, else the reason
+function _messageHash(input:TSSignatureInput, method:HashMethod):Uint8Array|string {
+    if (!input.prehashed) { return _digestBytes(input.source, method) ; }
+    return __digestLengthError(input.source, method) ?? input.source ;
+}
+
+// the digest bytes (the TSDigester of signaturecore.ts): native when available, else pure TypeScript (method is a known one)
+function _digestBytes(source:Uint8Array, method:HashMethod):Uint8Array {
+    const hex = _hashAvailable() ? _nativeHash(source, method) : null ;
+    return $ok(hex) ? $bufferFromHexaString(hex)! : __TSSlowHashFunctions.get(method)!.data(source) ;
+}
+
+function _verifyRSAPKCS1(input:TSSignatureInput, method:Nullable<HashMethod>, errors:Nullable<string[]>):boolean {
+    const m = $ok(method) ? method : SHA256 ;
+    if (!__TSSlowHashFunctions.has(m)) { return __signatureFailure(input.fn, errors, `unknown hash method '${m}'`) ; }
+    const mHash = _messageHash(input, m) ;
+    if ($isstring(mHash)) { return __signatureFailure(input.fn, errors, mHash) ; }
+    return __signatureResult(input.fn, errors, __verifyRSAPKCS1(input.spki, input.sig, mHash, m)) ;
+}
+
+function _verifyRSAPSS(input:TSSignatureInput, opts:Nullable<TSRSAPSSOptions>):boolean {
+    const args = __pssArguments(opts) ;
+    if ($isstring(args)) { return __signatureFailure(input.fn, opts?.errors, args) ; }
+    const mHash = _messageHash(input, args[0]) ;
+    if ($isstring(mHash)) { return __signatureFailure(input.fn, opts?.errors, mHash) ; }
+    return __signatureResult(input.fn, opts?.errors, __verifyRSAPSS(input.spki, input.sig, mHash, args[0], args[1], args[2], _digestBytes)) ;
+}
+
+function _verifyECDSA(input:TSSignatureInput, method:Nullable<HashMethod>, errors:Nullable<string[]>):boolean {
+    const m = $ok(method) ? method : SHA256 ;
+    if (!__TSSlowHashFunctions.has(m)) { return __signatureFailure(input.fn, errors, `unknown hash method '${m}'`) ; }
+    const mHash = _messageHash(input, m) ;
+    if ($isstring(mHash)) { return __signatureFailure(input.fn, errors, mHash) ; }
+    return __signatureResult(input.fn, errors, __verifyECDSA(input.spki, input.sig, mHash)) ;
+}
+
+// $verifySignature() and $verifyDigestSignature(): the scheme is deduced from the key and the signature, a single hash is used
+function _verifyDeduced(input:TSSignatureInput, method:Nullable<HashMethod>, errors:Nullable<string[]>):boolean {
+    if ($ok(method) && !__TSSlowHashFunctions.has(method)) { return __signatureFailure(input.fn, errors, `unknown hash method '${method}'`) ; }
+    return __signatureResult(input.fn, errors, __verifyDeducedSignature(input.spki, input.sig, method ?? null, m => _messageHash(input, m), _digestBytes)) ;
+}
+
+// ================= PEM =================
+
+// RFC 7468 label: labelchar (printable ASCII but '-') with a single '-' or space between two of them
+function _isPEMLabel(label:string):boolean {
+    if (!$isstring(label) || !label.length) { return false ; }
+    let separator = true ; // no separator first
+    for (let i = 0 ; i < label.length ; i++) {
+        const c = label.charCodeAt(i) ;
+        const isSeparator = c === 0x20 || c === 0x2d ;
+        if ((isSeparator && separator) || c < 0x20 || c > 0x7e) { return false ; }
+        separator = isSeparator ;
+    }
+    return !separator ;
+}
+
+// the label of a '-----BEGIN <label>-----' (or END) line, spaces and tabs around (and a CR) ignored, or null
+function _pemBoundary(line:string, kind:'BEGIN'|'END'):string|null {
+    const t = line.trim() ;
+    const prefix = `-----${kind} ` ;
+    return t.startsWith(prefix) && t.endsWith('-----') && t.length >= prefix.length + 5 ? t.slice(prefix.length, -5) : null ;
+}
+
+// the index of the first END line from start, -1 if there is none
+function _pemEnd(lines:string[], start:number):number {
+    for (let i = start ; i < lines.length ; i++) { if ($ok(_pemBoundary(lines[i], 'END'))) { return i ; } }
+    return -1 ;
+}
+
+// the DER bytes of the base64 lines of a PEM block, null for headers (':'), a base64url character or an invalid base64
+function _pemBody(lines:string[]):Uint8Array|null {
+    const base64 = lines.join('') ;
+    return /[:_-]/.test(base64) ? null : __decodeBase64OrNull(base64) ;
 }

@@ -1,0 +1,7 @@
+{
+    "extends": "./tsconfig.json",
+    "include": ["./dist/**/*.d.ts"],
+    "exclude": ["node_modules"],
+    "compilerOptions": { "noEmit": true, "rootDir": "./dist", "skipLibCheck": false }
+}
+

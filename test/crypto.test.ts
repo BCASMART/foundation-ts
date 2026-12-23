@@ -1,12 +1,13 @@
-import { $isuuid, $ok } from "../src/commons";
-import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider, SHA3224, SHA3256, SHA3384, SHA3512, $sha3224, $sha3256, $sha3384, $sha3512, $hmac, $slowhmac, $timingSafeEqual, $sealedEncrypt, $sealedDecrypt } from "../src/crypto";
+import { $isstring, $isuuid, $ok } from "../src/commons";
+import { $crc16, $crc32, $decrypt, $encrypt, $hash, $random, $setCommonItializationVector, $commonInitializationVectorCopy, $slowhash, $uuid, $uuidVersion, AES128, SHA1, SHA256, SHA384, SHA512, SHA224, $password, $shuffle, $randomBytes, $slowuuid, $nativeHash, $sha1, $sha224, $sha256, $sha384, $sha512, $setCryptoProvider, $cryptoProvider, SHA3224, SHA3256, SHA3384, SHA3512, $sha3224, $sha3256, $sha3384, $sha3512, $hmac, $slowhmac, $timingSafeEqual, $sealedEncrypt, $sealedDecrypt, $verifyRSASignature, HashMethod, $verifyRSAPSSSignature, TSRSAPSSOptions, $verifyECDSASignature, $verifySignature, $signatureAlgorithm, $verifyRSADigestSignature, $verifyRSAPSSDigestSignature, $verifyECDSADigestSignature, $verifyDigestSignature, $der2pem, $pem2der } from "../src/crypto";
 import { TSTest } from "../src/tstester";
 import { TSDictionary, UUIDv1, UUIDv4 } from "../src/types";
 import { TSData } from "../src/tsdata";
-import { createHash, createHmac } from 'crypto';
+import { createCipheriv, createHash, createHmac } from 'crypto';
 import { TSCrypto } from "../src/tscrypto"
 import { TSCharset } from "../src/tscharset";
 import { TSError } from "../src/tserrors";
+import { $bytesequal } from "../src/compare";
 
 const text = `Lorem Ipsum comes from a latin text written in 45BC by Roman statesman, lawyer, scholar, and philosopher, Marcus Tullius Cicero. The text is titled "de Finibus Bonorum et Malorum" which means "The Extremes of Good and Evil". The most common form of Lorem ipsum is the following:Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. The text is a corrupted version of the original and therefore does not mean anything in particular. The book however where it originates discusses the philosophical views of Epicureanism, Stoicism, and the Platonism of Antiochus of Ascalon. Lorem ipsum is widely in use since the 14th century and up to today as the default dummy "random" text of the typesetting and web development industry. In fact not only it has survived the test of time but it thrived and can be found in many software products, from Microsoft Word to WordPress.` ;
 
@@ -521,6 +522,18 @@ export const cryptoGroups = [
                 t.expect0(encAlgo).is("aes-256-cbc") ;
                 $decrypt("0".repeat(64), KEY) ;
                 t.expect1(decCalled).true() ;
+            }
+            finally { $setCryptoProvider(null) ; }
+        }) ;
+
+        group.unary("a provider giving only createCipheriv keeps the native createDecipheriv", async (t) => {
+            const KEY = "0123456789abcdef0123456789abcdef" ;
+            let encCalls = 0 ;
+            $setCryptoProvider({ createCipheriv:(algo, key, iv) => { encCalls++ ; return createCipheriv(algo, key, iv) ; } }) ;
+            try {
+                const enc = $encrypt("secret message", KEY) as string ;
+                t.expect0(encCalls).is(1) ;
+                t.expect1($decrypt(enc, KEY)).is("secret message") ;
             }
             finally { $setCryptoProvider(null) ; }
         }) ;
@@ -1057,6 +1070,284 @@ export const cryptoGroups = [
             }
         }) ;
     }) ,
+    TSTest.group("$verifyRSASignature()", async (group) => {
+        const data = Buffer.from(__rsaData, 'utf8') ;
+        const rsaN = __rsaSPKI.slice(56, 314) ; // 00 ‖ n
+        const errors:string[] = [] ;
+        const failure = (spki:string, sig:string, d:Buffer = data, method?:any):string => {
+            errors.length = 0 ;
+            return $verifyRSASignature(Buffer.from(spki, 'hex'), Buffer.from(sig, 'hex'), d, method, errors) ? 'true' : errors.join('|') ;
+        } ;
+        const key = Buffer.from(__rsaSPKI, 'hex') ;
+        group.unary("valid signatures: the 9 hash methods, DigestInfo without NULL, dropped leading zero, no NULL in the SPKI", async (t) => {
+            for (const [method, sig] of Object.entries(__rsaSignatures)) {
+                t.expect($verifyRSASignature(key, Buffer.from(sig, 'hex'), data, method as HashMethod, errors), method).true() ;
+            }
+            for (const [method, sig] of Object.entries(__rsaNoNullSignatures)) {
+                t.expect($verifyRSASignature(key, Buffer.from(sig, 'hex'), data, method as HashMethod, errors), `nn-${method}`).true() ;
+            }
+            t.expect0(errors).is([]) ; // nothing pushed on success
+            t.expect1($verifyRSASignature(key, Buffer.from(__rsaZeroSignature, 'hex'), Buffer.from(__rsaZeroData))).true() ;
+            t.expect2($verifyRSASignature(key, Buffer.from(__rsaZeroSignature.slice(2), 'hex'), Buffer.from(__rsaZeroData))).true() ;
+            t.expect3(_spki(rsaN, '010001', true)).is(__rsaSPKI) ;
+            t.expect4($verifyRSASignature(Buffer.from(_spki(rsaN, '010001', false), 'hex'), Buffer.from(__rsaSignatures.SHA256, 'hex'), data)).true() ;
+        }) ;
+        group.unary("false for an altered data or signature, a wrong or unknown method, an invalid signature value", async (t) => {
+            const altered = __rsaSignatures.SHA256.slice(0, 20) + (__rsaSignatures.SHA256[20] === '0' ? '1' : '0') + __rsaSignatures.SHA256.slice(21) ;
+            const noMatch = '$verifyRSASignature(): the signature does not match the data' ;
+            t.expect0(failure(__rsaSPKI, __rsaSignatures.SHA256, Buffer.from('signé par foundation-ts', 'utf8'))).is(noMatch) ;
+            t.expect1(failure(__rsaSPKI, altered)).is(noMatch) ;
+            t.expect2(failure(__rsaSPKI, __rsaSignatures.SHA256, data, SHA512)).is(noMatch) ;
+            t.expect3(failure(__rsaSPKI, __rsaGarbageSignature)).is(noMatch) ;
+            t.expect4(failure(__rsaSPKI, __rsaSignatures.SHA256, data, 'MD5')).is("$verifyRSASignature(): unknown hash method 'MD5'") ;
+            t.expect5(failure(__rsaSPKI, '00' + __rsaSignatures.SHA256)).is('$verifyRSASignature(): the signature is longer than the modulus') ;
+            t.expect6(failure(__rsaSPKI, rsaN.slice(2))).is('$verifyRSASignature(): the signature value is not lower than the modulus') ;
+            t.expect7(failure(__rsaSPKI, '')).is(noMatch) ;
+        }) ;
+        group.unary("false for an EC, a malformed or an invalid RSA public key", async (t) => {
+            const notSPKI = '$verifyRSASignature(): the public key is not a DER SubjectPublicKeyInfo' ;
+            const sig = __rsaSignatures.SHA256 ;
+            const patch = (i:number, hex:string) => __rsaSPKI.slice(0, i) + hex + __rsaSPKI.slice(i + hex.length) ;
+            // truncated, trailing byte, indefinite or too long length, empty, OCTET STRING parameters, 1 unused bit, short key sequence, n not an INTEGER
+            const malformed = [__rsaSPKI.slice(0, -2), __rsaSPKI + '00', '3080', '308500000001', '', patch(32, '04'), patch(42, '01'), patch(44, '308188'), patch(50, '03')] ;
+            t.expect0(malformed.map(k => failure(k, sig))).is(malformed.map(() => notSPKI)) ;
+            t.expect1(failure(__ecSPKI, sig)).is('$verifyRSASignature(): the public key is not an RSA key (OID 1.2.840.10045.2.1)') ;
+            t.expect2(failure(_spki(rsaN, '010001', true, '2a864886f70d01010a'), sig)).is('$verifyRSASignature(): the public key is not an RSA key (OID 1.2.840.113549.1.1.10)') ;
+            t.expect8(failure(_spki(rsaN, '010001', true, ''), sig)).is('$verifyRSASignature(): the public key is not an RSA key (OID )') ;
+            t.expect3([_spki('00', '010001', true), _spki(rsaN.slice(2), '010001', true)].map(k => failure(k, sig))).is(['$verifyRSASignature(): invalid RSA modulus', '$verifyRSASignature(): invalid RSA modulus']) ;
+            // with e = 1 the encoded message itself would be a valid signature
+            const em = `0001${'ff'.repeat(128 - 3 - 51)}003031300d060960864801650304020105000420${$sha256(data)}` ;
+            t.expect4([_spki(rsaN, '01', true), _spki(rsaN, '010000', true)].map(k => failure(k, em))).is(['$verifyRSASignature(): invalid RSA public exponent', '$verifyRSASignature(): invalid RSA public exponent']) ;
+            // a real SHA512 signature with 2 bytes of padding, then a 92 bytes modulus (the encoding with NULL is 2 bytes too long)
+            t.expect5(failure(__rsaShortSPKI, __rsaShortSignature, data, SHA512)).is('$verifyRSASignature(): the modulus is too small for a SHA512 signature') ;
+            t.expect6(failure(_spki('00' + 'ff'.repeat(92), '010001', true), '01', data, SHA512)).is('$verifyRSASignature(): the signature does not match the data') ;
+        }) ;
+        group.unary("TSError for a plain array with a non byte element", async (t) => {
+            t.expect(() => $verifyRSASignature(key, [1, 256] as any, data)).toThrow() ;
+        }) ;
+    }) ,
+    TSTest.group("$verifyRSAPSSSignature()", async (group) => {
+        const data = Buffer.from(__rsaData, 'utf8') ;
+        const key = Buffer.from(__pssSPKI, 'hex') ;
+        const sig = (name:string) => Buffer.from(__pssSignatures[name], 'hex') ;
+        const errors:string[] = [] ;
+        const failure = (spki:string|Buffer, signature:string|Buffer, opts:TSRSAPSSOptions = {}, d:Buffer = data):string => {
+            errors.length = 0 ;
+            const [k, s] = [spki, signature].map(x => $isstring(x) ? Buffer.from(x, 'hex') : x) ;
+            return $verifyRSAPSSSignature(k, s, d, { ...opts, errors:errors }) ? 'true' : errors.join('|') ;
+        } ;
+        const notPSS = '$verifyRSAPSSSignature(): the signature is not an EMSA-PSS encoded message' ;
+        const restricted = (r:string) => `$verifyRSAPSSSignature(): the signature parameters do not match the RSA-PSS key restrictions (${r} required)` ;
+        group.unary("valid signatures: salt lengths, SHA3, MGF1 method, id-RSASSA-PSS key, emLen = k - 1", async (t) => {
+            t.expect0(['salt0', 'salt20', 'salt32', 'saltMax'].map(n => $verifyRSAPSSSignature(key, sig(n), data, { errors:errors }))).is([true, true, true, true]) ;
+            t.expect1($verifyRSAPSSSignature(key, sig('salt32'), data)).true() ; // all by default
+            t.expect2($verifyRSAPSSSignature(key, sig('salt20'), data, { saltLength:20, errors:errors })).true() ;
+            t.expect3($verifyRSAPSSSignature(key, sig('sha3256'), data, { method:SHA3256, errors:errors })).true() ;
+            t.expect4($verifyRSAPSSSignature(Buffer.from(__pssKeySPKI, 'hex'), Buffer.from(__pssMgf1Signature, 'hex'), data, { mgfMethod:SHA1, errors:errors })).true() ;
+            t.expect5($verifyRSAPSSSignature(Buffer.from(__pss1025SPKI, 'hex'), Buffer.from(__pss1025Signature, 'hex'), data, { errors:errors })).true() ;
+            const pssNoParams = _spki(__pssSPKI.slice(56, 314), '010001', false, '2a864886f70d01010a') ;
+            t.expect6($verifyRSAPSSSignature(Buffer.from(pssNoParams, 'hex'), sig('salt32'), data, { errors:errors })).true() ;
+            t.expect7(errors).is([]) ; // nothing pushed on success
+        }) ;
+        group.unary("false for altered data or signature, a wrong salt length or MGF1 method, an invalid encoding", async (t) => {
+            const altered = Buffer.from(sig('salt32')) ;
+            altered[5] ^= 1 ;
+            t.expect0(failure(key, sig('salt32'), {}, Buffer.from('signé par foundation-ts', 'utf8'))).is('$verifyRSAPSSSignature(): the signature does not match the data') ;
+            t.expect1(failure(key, altered)).is(notPSS) ;
+            t.expect2(failure(key, sig('salt20'), { saltLength:32 })).is(notPSS) ;
+            t.expect3(failure(__pssKeySPKI, __pssMgf1Signature)).is(restricted('MGF1 hash SHA1')) ; // MGF1 with SHA256 by default
+            // a PKCS#1 v1.5 signature, the last byte BD, a non zero PS byte, the leftmost bit set, m ≥ 2^(8·emLen)
+            t.expect4(['pkcs1', 'trailerBD', 'nonZeroPS', 'leftmostBit'].map(n => failure(key, sig(n)))).is([notPSS, notPSS, notPSS, notPSS]) ;
+            t.expect5(failure(__pss1025SPKI, '04')).is(notPSS) ;
+        }) ;
+        group.unary("false for invalid options or keys", async (t) => {
+            const s = sig('salt32') ;
+            t.expect0(failure(key, s, { method:'MD5' as any })).is("$verifyRSAPSSSignature(): unknown hash method 'MD5'") ;
+            t.expect1(failure(key, s, { mgfMethod:'toString' as any })).is("$verifyRSAPSSSignature(): unknown hash method 'toString'") ;
+            t.expect2([-1, 1.5].map(n => failure(key, s, { saltLength:n }))).is(['$verifyRSAPSSSignature(): invalid salt length -1', '$verifyRSAPSSSignature(): invalid salt length 1.5']) ;
+            t.expect3(failure(key, s, { saltLength:95 })).is('$verifyRSAPSSSignature(): the modulus is too small for a SHA256 signature') ;
+            t.expect4(failure(__ecSPKI, s)).is('$verifyRSAPSSSignature(): the public key is not an RSA key (OID 1.2.840.10045.2.1)') ;
+            t.expect5(failure(__pssSPKI, '00' + __pssSignatures.salt32)).is('$verifyRSAPSSSignature(): the signature is longer than the modulus') ;
+            t.expect6(() => $verifyRSAPSSSignature(key, [1, 256] as any, data)).toThrow() ;
+        }) ;
+        group.unary("restrictions of an id-RSASSA-PSS key with parameters (SHA256, MGF1 with SHA256, salt of at least 32 bytes)", async (t) => {
+            const r = __pssRestrictedSignatures ;
+            t.expect0(['salt32', 'salt40'].map(n => failure(__pssRestrictedSPKI, r[n]))).is(['true', 'true']) ;
+            t.expect1(failure(__pssRestrictedSPKI, r.salt20)).is(restricted('salt of at least 32 bytes')) ; // recovered salt
+            t.expect2(failure(__pssRestrictedSPKI, r.salt20, { saltLength:20 })).is(restricted('salt of at least 32 bytes')) ;
+            t.expect3(failure(__pssRestrictedSPKI, r.sha384, { method:SHA384 })).is(restricted('hash SHA256')) ;
+            t.expect4(failure(__pssRestrictedSPKI, r.mgfSHA1, { mgfMethod:SHA1 })).is(restricted('MGF1 hash SHA256')) ;
+            // the same key with empty parameters (the default values: SHA1, MGF1 with SHA1, 20) or a trailerField 2
+            const withParams = (params:string) => _der('30', _der('30', '06092a864886f70d01010a' + params) + __pssRestrictedSPKI.slice(140)) ;
+            t.expect5(failure(withParams('3000'), r.salt32)).is(restricted('hash SHA1')) ;
+            t.expect6(failure(withParams(_der('30', _der('a3', '020102'))), r.salt32)).is('$verifyRSAPSSSignature(): the RSA-PSS key parameters are invalid') ;
+        }) ;
+    }) ,
+    TSTest.group("$verifyECDSASignature()", async (group) => {
+        const data = Buffer.from(__rsaData, 'utf8') ;
+        const p256 = __ecdsaVectors['P-256'] ;
+        const errors:string[] = [] ;
+        const hex = (x:string) => Buffer.from(x, 'hex') ;
+        const failure = (spki:string, sig:string, method:any = null, d:Buffer = data):string => {
+            errors.length = 0 ;
+            return $verifyECDSASignature(hex(spki), hex(sig), d, method, errors) ? 'true' : errors.join('|') ;
+        } ;
+        const m = (s:string) => `$verifyECDSASignature(): ${s}` ;
+        group.unary("valid signatures: 3 curves, 9 methods, DER and raw signatures, compressed point, high S", async (t) => {
+            for (const [curve, v] of Object.entries(__ecdsaVectors)) {
+                const methods = Object.keys(v.der) as HashMethod[] ;
+                t.expect(methods.map(method => $verifyECDSASignature(hex(v.spki), hex(v.der[method]), data, method, errors)), `a-${curve}`).is(methods.map(() => true)) ;
+                t.expect($verifyECDSASignature(hex(v.spki), hex(v.raw), data, methods[0], errors), `ra-${curve}`).true() ;
+                // the same key with a compressed point (02 or 03 ‖ x: the 3 keys have both parities)
+                const i = v.spki.indexOf('06072a8648ce3d0201') - 4, size = v.raw.length / 4 ;
+                const algo = v.spki.slice(i, i + 4 + 2 * Number.parseInt(v.spki.slice(i + 2, i + 4), 16)) ;
+                const prefix = Number.parseInt(v.spki.slice(-2), 16) & 1 ? '03' : '02' ;
+                const compressed = _der('30', algo + _der('03', '00' + prefix + v.spki.slice(-4 * size, -2 * size))) ;
+                t.expect($verifyECDSASignature(hex(compressed), hex(v.raw), data, methods[0], errors), `c-${curve}`).true() ;
+            }
+            // SHA256 by default, with Q = G and Q = -G (G + Q is computed by doubling, or is the infinity)
+            t.expect0(__ecdsaGenerators.map(([k, s]) => $verifyECDSASignature(hex(k), hex(s), data, null, errors))).is([true, true]) ;
+            t.expect1($verifyECDSASignature(hex(p256.spki), hex(__ecdsaRaw30Signature), Buffer.from(__ecdsaRaw30Data), null, errors)).true() ; // raw, not DER
+            const n = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551') ;
+            const highS = p256.raw.slice(0, 64) + (n - BigInt('0x' + p256.raw.slice(64))).toString(16).padStart(64, '0') ;
+            t.expect2($verifyECDSASignature(hex(p256.spki), hex(highS), data, null, errors)).true() ;
+            t.expect3(errors).is([]) ; // nothing pushed on success
+        }) ;
+        group.unary("false for altered data or signature, invalid r or s, a malformed signature, an unknown method", async (t) => {
+            const raw = p256.raw, n = 'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551' ;
+            t.expect0(failure(p256.spki, p256.der.SHA256, null, Buffer.from('signé par foundation-ts', 'utf8'))).is(m('the signature does not match the data')) ;
+            t.expect1(failure(p256.spki, raw.slice(0, -2) + (raw.endsWith('00') ? '01' : '00'))).is(m('the signature does not match the data')) ;
+            t.expect2([`${'00'.repeat(32)}${raw.slice(64)}`, raw.slice(0, 64) + n].map(s => failure(p256.spki, s))).is([m('the signature values are out of range'), m('the signature values are out of range')]) ;
+            t.expect3(failure(p256.spki, p256.der.SHA256 + '00')).is(m('the signature is neither a DER nor a raw ECDSA signature')) ; // DER with a trailing byte
+            t.expect4(failure(p256.spki, raw, 'MD5')).is(m("unknown hash method 'MD5'")) ;
+        }) ;
+        group.unary("false for invalid or other keys", async (t) => {
+            const raw = p256.raw, spki = p256.spki ;
+            const notOnCurve = spki.slice(0, -2) + (spki.endsWith('00') ? '01' : '00') ;
+            const hybrid = spki.slice(0, 52) + '06' + spki.slice(54) ;
+            t.expect0([notOnCurve, hybrid].map(k => failure(k, raw))).is([m('invalid EC public point'), m('invalid EC public point')]) ;
+            t.expect1(failure(__secp256k1SPKI, raw)).is(m('unsupported elliptic curve (OID 1.3.132.0.10)')) ;
+            t.expect2(failure(_der('30', _der('30', '06072a8648ce3d0201' + '3000') + spki.slice(46)), raw)).is(m('the EC public key has no named curve')) ;
+            t.expect3([__rsaSPKI, spki.slice(0, -2)].map(k => failure(k, raw))).is([m('the public key is not an EC key (OID 1.2.840.113549.1.1.1)'), m('the public key is not a DER SubjectPublicKeyInfo')]) ;
+            t.expect4(() => $verifyECDSASignature(hex(spki), [1, 256] as any, data)).toThrow() ;
+        }) ;
+    }) ,
+    TSTest.group("$verifySignature() and $signatureAlgorithm()", async (group) => {
+        const data = Buffer.from(__rsaData, 'utf8') ;
+        const hex = (x:string) => Buffer.from(x, 'hex') ;
+        const errors:string[] = [] ;
+        const failure = (spki:string, sig:string, method:any = null):string => {
+            errors.length = 0 ;
+            return $verifySignature(hex(spki), hex(sig), data, method, errors) ? 'true' : errors.join('|') ;
+        } ;
+        const m = (s:string) => `$verifySignature(): ${s}` ;
+        const noMatch = m('the signature does not match the data') ;
+        const sha256 = _der('30', '0609608648016503040201' + '0500') ;
+        const pssAlgorithm = (salt:string) => _der('30', '06092a864886f70d01010a' + _der('30', _der('a0', sha256) + _der('a1', _der('30', '06092a864886f70d010108' + sha256)) + _der('a2', '0201' + salt))) ;
+        const pss32 = pssAlgorithm('20') ;
+        const pssKeyAlgorithm = __pssKeySPKI.slice(6, 70) ; // the AlgorithmIdentifier of the id-RSASSA-PSS key: SHA256, MGF1 with SHA1, salt 20
+        const pssEmpty = _der('30', '06092a864886f70d01010a3000') ;
+        const [p256, p384] = [__ecdsaVectors['P-256'], __ecdsaVectors['P-384']] ;
+        group.unary("the scheme is deduced from the key and the signature, a single hash (SHA256 by default)", async (t) => {
+            t.expect0(failure(p256.spki, p256.der.SHA256)).is('true') ;
+            t.expect1([failure(p384.spki, p384.der.SHA384, SHA384), failure(p384.spki, p384.der.SHA384)]).is(['true', noMatch]) ;
+            t.expect2([failure(__rsaSPKI, __rsaSignatures.SHA256), failure(__pssSPKI, __pssSignatures.pkcs1)]).is(['true', 'true']) ; // PKCS#1 v1.5
+            t.expect3([failure(__rsaSPKI, __rsaSignatures.SHA1), failure(__rsaSPKI, __rsaSignatures.SHA1, SHA1)]).is([noMatch, 'true']) ; // the DigestInfo does not choose the hash
+            t.expect4(failure(__pssSPKI, __pssSignatures.salt32)).is('true') ; // PSS on an rsaEncryption key: MGF1 with SHA256, salt recovered
+            t.expect5(failure(__pssKeySPKI, __pssMgf1Signature)).is('true') ; // the parameters of the id-RSASSA-PSS key: SHA256, MGF1 with SHA1
+            t.expect6($verifySignature(hex(__pssRestrictedSPKI), hex(__pssRestrictedSignatures.salt32), data, null, errors)).true() ;
+            t.expect7(errors).is([]) ; // nothing pushed on success
+        }) ;
+        group.unary("false for a contradictory method, a block neither PKCS#1 v1.5 nor PSS, another MGF1 hash, an unsupported key", async (t) => {
+            t.expect0(failure(__pssRestrictedSPKI, __pssRestrictedSignatures.sha384, SHA384)).is(m('the signature parameters do not match the RSA-PSS key restrictions (hash SHA256 required)')) ;
+            t.expect1(failure(__pssSPKI, __pssSignatures.trailerBD)).is(m('the signature is neither a PKCS#1 v1.5 nor an EMSA-PSS encoded message')) ;
+            // documented limit: MGF1 with SHA1 on a key without parameters needs $verifyRSAPSSSignature() and its mgfMethod option
+            const pssNoParams = _spki(__pssKeySPKI.slice(-268, -10), '010001', false, '2a864886f70d01010a') ;
+            t.expect2(failure(pssNoParams, __pssMgf1Signature)).is(m('the signature is not an EMSA-PSS encoded message')) ;
+            t.expect3(failure('302a300506032b6570032100' + '11'.repeat(32), p256.raw)).is(m('unsupported public key (OID 1.3.101.112)')) ; // Ed25519
+            t.expect4(failure(p256.spki, p256.raw, 'MD5')).is(m("unknown hash method 'MD5'")) ;
+            t.expect5(() => $verifySignature(hex(p256.spki), [1, 256] as any, data)).toThrow() ;
+        }) ;
+        group.unary("$signatureAlgorithm()", async (t) => {
+            t.expect0($signatureAlgorithm('1.2.840.113549.1.1.11')).is({ scheme:'RSA-PKCS1', method:SHA256 }) ;
+            t.expect1($signatureAlgorithm('1.2.840.113549.1.1.10')).is({ scheme:'RSA-PSS' }) ;
+            t.expect2([hex('300a06082a8648ce3d040301'), hex('300c06082a8648ce3d0403010500')].map(a => $signatureAlgorithm(a))).is([{ scheme:'ECDSA', method:SHA224 }, { scheme:'ECDSA', method:SHA224 }]) ; // absent or NULL parameters
+            t.expect3($signatureAlgorithm(hex(pss32))).is({ scheme:'RSA-PSS', method:SHA256, mgfMethod:SHA256, saltLength:32 }) ;
+            t.expect4($signatureAlgorithm(hex(pssKeyAlgorithm))).is({ scheme:'RSA-PSS', method:SHA256, mgfMethod:SHA1, saltLength:20 }) ;
+            t.expect5($signatureAlgorithm(hex(pssEmpty))).is({ scheme:'RSA-PSS', method:SHA1, mgfMethod:SHA1, saltLength:20 }) ;
+            // unknown OID, NULL expected (RSA), absent or NULL expected (ECDSA), a byte after the end, then RSASSA-PSS-params: not a SEQUENCE, trailerField 2, unknown hash,
+            // malformed hash, not MGF1, salt not an INTEGER, unknown field
+            const pss = (params:string) => _der('30', '06092a864886f70d01010a' + params) ;
+            const invalid = ['1.2.3', _der('30', '06092a864886f70d01010b0400'), _der('30', '06082a8648ce3d0403020400'), pss32 + '00', pss('0500'), pss(_der('30', _der('a3', '020102'))),
+                             pss(_der('30', _der('a0', _der('30', '06032a0304')))), pss(_der('30', _der('a0', '0500'))),
+                             pss(_der('30', _der('a1', _der('30', '06092a864886f70d010109' + sha256)))), pss(_der('30', _der('a2', '0500'))), pss(_der('30', _der('a4', '')))] ;
+            t.expect6(invalid.map((a, i) => $signatureAlgorithm(i ? hex(a) : a))).is(invalid.map(() => null)) ;
+        }) ;
+    }) ,
+    TSTest.group("Signatures of an already computed digest", async (group) => {
+        const data = Buffer.from(__rsaData, 'utf8') ;
+        const hex = (x:string) => Buffer.from(x, 'hex') ;
+        const digest = (method:HashMethod, d:Buffer = data) => hex($hash(d, method)!) ;
+        const errors:string[] = [] ;
+        const rsa = hex(__rsaSPKI) ;
+        group.unary("the digest functions accept what the data functions accept", async (t) => {
+            t.expect0([SHA256, SHA3256].map(m => $verifyRSADigestSignature(rsa, hex(__rsaSignatures[m]), digest(m), m, errors))).is([true, true]) ;
+            t.expect1($verifyRSADigestSignature(rsa, hex(__rsaNoNullSignatures.SHA256), digest(SHA256), null, errors)).true() ; // DigestInfo without NULL
+            t.expect2($verifyRSAPSSDigestSignature(hex(__pssSPKI), hex(__pssSignatures.saltMax), digest(SHA256), { errors:errors })).true() ;
+            t.expect3($verifyRSAPSSDigestSignature(hex(__pssRestrictedSPKI), hex(__pssRestrictedSignatures.salt32), digest(SHA256), { errors:errors })).true() ;
+            for (const [curve, v] of Object.entries(__ecdsaVectors)) {
+                const m = Object.keys(v.der)[0] as HashMethod ;
+                t.expect([v.der[m], v.raw].map(s => $verifyECDSADigestSignature(hex(v.spki), hex(s), digest(m), m, errors)), curve).is([true, true]) ;
+            }
+            const p256 = __ecdsaVectors['P-256'] ;
+            t.expect4($verifyDigestSignature(rsa, hex(__rsaSignatures.SHA512), digest(SHA512), SHA512, errors)).true() ;
+            t.expect5($verifyDigestSignature(hex(__pssSPKI), hex(__pssSignatures.salt32), digest(SHA256), null, errors)).true() ;
+            t.expect6($verifyDigestSignature(hex(p256.spki), hex(p256.der.SHA256), digest(SHA256), null, errors)).true() ;
+            t.expect7(errors).is([]) ;
+        }) ;
+        group.unary("false for a digest of another length, an altered digest, a restricted key, an unknown method", async (t) => {
+            const failure = (f:(e:string[]) => boolean):string => { errors.length = 0 ; return f(errors) ? 'true' : errors.join('|') ; } ;
+            const sha256 = digest(SHA256), altered = Buffer.from(sha256) ;
+            altered[0] ^= 1 ;
+            const p256 = __ecdsaVectors['P-256'] ;
+            t.expect0(failure(e => $verifyRSADigestSignature(rsa, hex(__rsaSignatures.SHA512), sha256, SHA512, e))).is('$verifyRSADigestSignature(): the digest length (32 bytes) does not match SHA512') ;
+            t.expect1(failure(e => $verifyRSAPSSDigestSignature(hex(__pssRestrictedSPKI), hex(__pssRestrictedSignatures.salt20), sha256, { errors:e })))
+                .is('$verifyRSAPSSDigestSignature(): the signature parameters do not match the RSA-PSS key restrictions (salt of at least 32 bytes required)') ;
+            t.expect2(failure(e => $verifyECDSADigestSignature(hex(p256.spki), hex(p256.der.SHA256), altered, SHA256, e))).is('$verifyECDSADigestSignature(): the signature does not match the data') ;
+            t.expect3(failure(e => $verifyDigestSignature(rsa, hex(__rsaSignatures.SHA384), sha256, SHA384, e))).is('$verifyDigestSignature(): the digest length (32 bytes) does not match SHA384') ;
+            t.expect4($verifyRSADigestSignature(rsa, hex(__rsaSignatures.SHA256), sha256, 'MD5' as any)).false() ;
+            t.expect5(() => $verifyECDSADigestSignature(hex(p256.spki), hex(p256.raw), [1, 256] as any)).toThrow() ;
+        }) ;
+    }) ,
+    TSTest.group("$der2pem() and $pem2der()", async (group) => {
+        const spki = Buffer.from(__rsaSPKI, 'hex') ;
+        group.unary("$der2pem(): lines of 64 characters, eol, the same text as Node.js", async (t) => {
+            const lengths = [0, 1, 47, 48, 49] ;
+            const pems = lengths.map(n => $der2pem('CMS', Uint8Array.from({ length:n }, (_, i) => i * 7))) ;
+            t.expect0(pems.map(p => p.split('\n').slice(1, -2).map(l => l.length))).is([[], [4], [64], [64], [64, 4]]) ;
+            t.expect1(pems.map((p, i) => $bytesequal($pem2der(p), Uint8Array.from({ length:lengths[i] }, (_, j) => j * 7)))).is([true, true, true, true, true]) ;
+            t.expect2(pems[0]).is('-----BEGIN CMS-----\n-----END CMS-----\n') ;
+            t.expect3($pem2der($der2pem('X509 CRL', Uint8Array.from([1, 2, 3])).replaceAll('\n', '\r'))).is(Uint8Array.from([1, 2, 3])) ; // CR only line endings
+            t.expect4($der2pem('PUBLIC KEY', spki)).is(__rsaSPKIPEM) ; // createPublicKey().export({ type:'spki', format:'pem' })
+            const labels = ['A-B', 'X-Y Z', '', ' X', 'X ', 'A  B', '-A', 'A-', 'A--B', 'A -B', 'CLÉ'] ;
+            t.expect5(labels.map(l => { try { $der2pem(l, spki) ; return 'ok' ; } catch (e) { return e instanceof TSError ? 'TSError' : 'other' ; } }))
+                .is(['ok', 'ok', ...labels.slice(2).map(() => 'TSError')]) ;
+            t.expect6(() => $der2pem('X', [1, 256] as any)).toThrow() ;
+        }) ;
+        group.unary("$pem2der(): lax parsing, label selection, invalid blocks", async (t) => {
+            const lines = __rsaSPKIPEM.split('\n') ;
+            const lax = 'Subject: test\r\n\r\n' + lines.map(l => l.length === 64 ? ` ${l.slice(0, 20)}\t${l.slice(20)} ` : l).join('\r\n').trimEnd() ;
+            t.expect0($bytesequal($pem2der(lax), spki)).true() ;
+            const two = $der2pem('CERTIFICATE', Uint8Array.from([1, 2, 3])) + 'between\n' + __rsaSPKIPEM ;
+            t.expect1([$pem2der(two), $pem2der(two, ' PUBLIC KEY ')].map((d, i) => $bytesequal(d, i ? spki : Uint8Array.from([1, 2, 3])))).is([true, true]) ;
+            t.expect3([$pem2der(two, ''), $pem2der(two, '  ')].map(d => $bytesequal(d, Uint8Array.from([1, 2, 3])))).is([true, true]) ; // a blank label: the first block
+            // label not found (case-sensitive), no BEGIN, no END, another END label, invalid character, bad padding, RFC 1421 header
+            const body = '-----BEGIN X-----\nAQID\n-----END X-----\n' ;
+            t.expect2([$pem2der(two, 'public key'), $pem2der('AQID'), $pem2der('-----BEGIN X-----\nAQID\n'), $pem2der(body.replace('END X', 'END Y')),
+                       $pem2der(body.replace('AQID', 'AQ!D')), $pem2der(body.replace('AQID', 'AQ=D')), $pem2der(body.replace('AQID', 'Proc-Type: 4,ENCRYPTED\nAQID'))])
+                .is([null, null, null, null, null, null, null]) ;
+        }) ;
+    }) ,
 ] ;
 
 // $sealedEncrypt('foundation-ts') with the IV 000102…0F and the AES256 / AES128 keys of the group (computed with node crypto from the documented format)
@@ -1191,4 +1482,174 @@ function _nodeHmac(method:string, key:Uint8Array, data:Uint8Array):string|null {
     const algo = method.startsWith('SHA3') ? `sha3-${method.slice(4)}` : method.toLowerCase() ;
     try { return typeof createHmac === 'function' ? createHmac(algo, key).update(data).digest('hex') : null ; }
     catch { return null ; }
+}
+
+// $verifyRSASignature() fixed vectors, made once with Node.js crypto (1024 bits RSA key, e = 65537) over the UTF-8 bytes of __rsaData
+const __rsaData = 'Signé par foundation-ts' ;
+const __rsaSPKI =
+    '30819f300d06092a864886f70d010101050003818d0030818902818100b52eacbac7abf2cdb58c20f91a7fec7266c2c6aa801895bbeafb14ec7cc86e19f89d99149fe62bb387b054b08e1ef2bd32517b48e28046ba5a9daea0c294ef5d8c37a4f6de45723376887f35d694199797d01e839d313b1042df31fa897b5c0cc96d23' +
+    'db205a2e9a72e5b8e19073bfc63d4135aa7c92f01377637fef499f2b270203010001' ;
+const __rsaSignatures:TSDictionary<string> = {
+    SHA1:
+        '47a7e97230d43896f66774f20c834e6f52830d2a21f034935d0bb7975df3aee57068e929c77ee9bf58dc82592203a1813ee2597129466e1c8f30a007091cd2bfe6c2cea600f9bae249352c6e2527306d61fea8503bb88d7c9fa38f3fef8e6b2903db3f5a3559452517de6722588dee9a5ff54cac8f249fdbcda34002313d888a',
+    SHA224:
+        '64add1ef6d84b5fc1d05f743df729178c5ac826d0efe0ead03ad1aab8457537ba3467c361aa5f6953555ce686c01568a258beb2fcfb3d7344ed7244428ba68dfc9ea9352ae3c40b31883d62d2024361b1ef6445680112d7b1d78fb1f0c1757454651199e04a431f3b1b9b609737a664595160b9737c7bfbf17f01cb2f441c117',
+    SHA256:
+        '51f2c8a12b201b1ae60a0297480c53e5f136f477eaa6182cca58bc886b9052ebc3edf2f489643a395cdf48e17232185397249ebbf68be51344b8f5a2e3ff5ecf59330e2c63fc975657847d11545ada92fcb17d1ab526ee777c64aa9fae92d42ccfc39c640950d0eefde9efc8e9627a4f0b0a0b0fe866038a7e75babf61a2d918',
+    SHA384:
+        '88126ef342acc9cf1c4da7ece259c480b57e79fa84d358ccebedd5cd4cd4667ab7c116551d2ec308f8e7e3f8b03a15df6f66c0e7dabadba9b32c6a68e3efc4e2c3800c78bee423dd72eb0f640619a7e646b27e99ef170d7ff57494fdd2cda771adb45b238dfb7a0495ccb74181d2df491c88dadec2a7da15aac91c01eb1da441',
+    SHA512:
+        '60570a711315254a70b89438aa8e2d5dfcddecfbfb2796e59e7121d711fc9ba2639bd241d2e989ee41fadaed36903a68bc6cf360d8f349d1d3d7f19ba6497c5c763cbc22c3fa0523f6b0adb012f69be2c8f8382fd317ee9da370438c1e4b8688745d778d214cc4cfa3e77e150d0c481cb7810ad9450da4c495535db3d55b21a1',
+    SHA3224:
+        'ab530fddabcfa8f770acf3f15126c515d1d0b9d12ac42647d34bb619c248caf0379527031643ea9e3f4cbaa44d2a8da4ae8bbe35e68c3cc6fdc6c9abb485f75515f153a2a1da87af3633e3c7dd24549a3a1af269c186a0c32c9fdd73a79d09c852499ac87969d750b84e0495e69f248d564840f13a7fb0d9a494458fa9b04fd5',
+    SHA3256:
+        '46d0a52aa5ed45a9eb2c25572b499f15bd62ded6750ad6b2756fe9d7700651d8320fa009101101a37553969f0d46b4f8930b74211f4bd30e8868dabaae207cdf85c23d42d631794d952d9d9b81da27bfc347d7503308f476c1094c0f2a43c23623c14fad29bf2653dfcf3087f93ff6591af2bf0cb85b44ed9a9e90e59cc02d58',
+    SHA3384:
+        'accf88beaf54c2e68563c0c6897ebed91440181ee33f772fb42547ee92663cca86e59dcfb5bfde742883fd840f52125133596a375170022075a1073a8214def8abfad9a19873c07a783178414af558c3a4e8f834b8b5d5776542d00a1b9f12a70c83b6bee3c6939507f49715659c875252234dc23fc9b48ee28fa22f25ef8804',
+    SHA3512:
+        '5da020188fe5dccd94480465728e630e7931434ac0750ab18ff88dabab677278697748d072b027a338c47ae02b9e42614296513ae5fd8d2c5d28f2c5100b654bf214f4e89ef06b899113f096d65cd3415d5f82415b17386d1190cf018b959ec3038362f7318d38b19aeacc1ae1f4b8a77ccd4bbfbeb5ccc73a58efed30a106f6'
+} ;
+const __rsaNoNullSignatures:TSDictionary<string> = { // DigestInfo without NULL parameters (privateEncrypt())
+    SHA256:
+        '0f9760df3ff1b882930b4a05c7b097c2c41b82e0a134aef62dff9008763d6155a4e15ed45bf7b74c548e7f22d779105fe893bec2f81cc3412682d93266c40f93e48f7bc7d1b343c7e07fa79644c0384fddad4e839b7bc3c89f6bbb000b39f81b3de8fcd33fc98b973132a0143d17cfabe65e22ed65d6da4c8d9af1e0e087c3db',
+    SHA3256:
+        '659161cb572e190351af4f2ce3e775328aba7351714afc8a157b7ce15c4d43ce0fc00ad6d4f68bf40e43045b5cb62e332c90a0b7988e3861bd1f4046d2ce114a21cd6c51c1731bad4ca49c24741056acc6364ce9f42e3d81753e223175c5e2badc0a8d27fdccf663c3921cfcdffdb36128f8120d3ed1c2cc479819e5a8e5e42e'
+} ;
+const __rsaGarbageSignature = // DigestInfo ‖ SHA256 ‖ 8 garbage bytes, with a padding 8 bytes shorter
+    '4274d860ba9b58888e9fb8ea6ea3fa107b086b5e27df3f2f77542ab41e85a65980b86f0d7c994c1a57c070bf0634f0b1a0e03f83d8657db8ff7ecb935a1f1e3a024521122c8492d6bc0e2afa4c2f6c74a8032b4ea8d9826cfe48ef14ecc688d7789f1fae2adbfb2440d2b0b91206f31fc44612fe06116eb1870da023b64d4caf' ;
+const __rsaZeroData = 'zero 173' ;
+const __rsaZeroSignature = // SHA256, starts with a 00 byte
+    '004631c2f1412bdb69e8de0c0c37255d6a0000e24342cb6dde1bc3223217a55974be11d484cee0eb3f7229d5bfa8e7eaf3b5b350866e96139c064db926993d0d050522f9a42a4882ceecd4877e3f99ba876c77ab25d5eab4a903205d5a5be8c0965f71c980fd1dded049158933aa73bc44d7271aeec16a74fd12fdf7dfe86276' ;
+const __rsaShortSPKI = // 704 bits key
+    '3074300d06092a864886f70d01010105000363003060025900d8ed56253ae19e58179ebac97db5d729af8b00d28c9c4a581459c0771fa30e77dbad4cb74e2bd007c54eedddd247dcfd6a8fb956aee6dae5de9f909971ec205f79324d9be455d8726819135a1ff6ed76eadd2d6fabde1c7f0203010001' ;
+const __rsaShortSignature = // SHA512 with 2 bytes of FF padding (raw RSA)
+    '35992891bbe81a8108721676ab0a87b4cbc217455a2262d65dba73b3317d5e7f9effa149fe95eec9713dd94a29b12fe1e39b116804e54aa11ad9939d9b9dcb18e55cc5d4615083b0ba344ed994421fa15fd16ef6cc7c6d44' ;
+const __ecSPKI = // P-256
+    '3059301306072a8648ce3d020106082a8648ce3d030107034200043bda09c4ddf54af092263296ca21791a11afa5979db8de938fac8c07fe0d9bd5bf2d243b4f7e2bd898561090e945ba110cd9d4502676cc75a6ea53c44fce4999' ;
+
+// $verifyRSAPSSSignature() fixed vectors, made once with Node.js crypto over the UTF-8 bytes of __rsaData
+const __pssSPKI = // 1024 bits RSA key
+    '30819f300d06092a864886f70d010101050003818d0030818902818100c7d1c6737965ea5733f1a178bfb24b8bdc834f3e7a8368ac9aa4cde0091b74f1644da1c48de069663f3e6ae05b30d09b087bbb0c59ca011c79c7f6de4a9ec2976421f18ecfa890cb14f9178f81a16bc2a742c4ff46ad6a761092647a5becb4e8572f44' +
+    '700b85c2f99ab70cabf8bff3da3261a8b9edbfe2ebd54b9436d9f557b50203010001' ;
+const __pssSignatures:TSDictionary<string> = { // SHA256 (salt of 0, 20, 32 or max bytes), SHA3-256 (salt 32), PKCS#1 v1.5, crafted with a raw RSA operation (salt 20)
+    salt0:
+        '2ad6e48e5d38e9cb98d62c9bdf859a930ad41c3a0054cfa7e184f5d32acbf812ee1bbe08b3ee5d269ad4c537e81a42e8695eb3d003d73ea908f0774d96c43a20993059d25574172adfc5774b1b1a4214853210f8896b8e32c6801f7fd39100b80f7ce3b2a5d5489ece8cc742e1d039463ad93a21ca33bca44a6b3ae081eef334',
+    salt20:
+        '0e97919b1f641158848d2f27106a0d93fbbb121655d1e6b7ea15cabcfee943bfa5324ba9966b22f11ec71ee1ddf0660aa73b15bf8269e2a8bb3cda942cc101487344ebd40b4620c40d5ed7c89fe0b4c45701fdcaea321f1dbe36eb78f41c0b341062a60157f07023908cd46a422ff92984c15b5edd0e9c69e09e846f937f7cc4',
+    salt32:
+        '1026b7345054821ec5954c67f8806aaa7a4eb6de10a8d16539b949201160d8cb63ee15d4affaf37d4ee7c19c605e4be0bf2c1ccbc9f39bccf8d451aca89d71d650b1796ae1f87ff21a320fc7e768162b6c3c5085851ccf76617fdf7c3bf7e51a136d05904e216eba1779d2b4b6708e032fe2f7e9881e4d64afb6f4f3fd6b231c',
+    saltMax:
+        '281b79b71a692c3781a04742a1defdd867900d6eed9789bde49dea8b9adca3a163cd02686cecd0a4e18a3be35337678bf5ae3e05e11ad6b3a7e3a763746429ab189944534fd04ac2fe45c4ee6f87ee65c62787602aeaf9457fe05e53d7104e62e66496eaab2e7118b4ffaf5135fff6f7c59a8e57be4fb630e210d5e05a5c004f',
+    sha3256:
+        '115136213550a37132bbfb32fc9f23bd92b56f99a6f70bd2f53dc5c006a2145e947a283550994227b6f9cfca3a0be76237e28f5352e4fd65dbb3dff013c30d672060dc087139907d30aa6da10be6706603ba76e9d470521f39281f8b017c9713dd9eb5639ccb30675cd0650ed1f7ff0fff2c43897e74fadc786d5642f6a760fe',
+    pkcs1:
+        '7addb94930d7c37b5e3613867ca7e43a626c34522dce2af26043f7d43d06935ff44eda278f059beb84c6adc51df4864a8fb39ee93211452180f4149341d3afd20dad1ee47d56d5e4fe3d71be7669afeb0306c86db38e28d1e42b3ac552964c376e99b544a79118aa4028c427af756a73bf5572df4b7b155b2af1845d2cb41a02',
+    trailerBD:
+        '0e28cba385a7ef09c590b4f36e8f17487e67ada57bd915de3270ba898814856414cb33d9d545d5497b1d4f7f24f2e083f0b496d984d882dc65b141106164772d535fb1859dd28c1104530558dbe6a5bd19b0f8be2ec755ae1af165f7ad00cdc7f42d9a38086a0ef468203c95416322f474dcd07d474ef00a2fd646aed4128656',
+    nonZeroPS:
+        '311af5dba33dc3b7057173a7c1adb9c1a2f2b5b2e476b7e1b357622304da428ffc5c47b9f2cde29ffe3b9c74c89ce869e38299967ba01515b5573bfb23f709e65ee35dadef238fda26ae0f0a5d6b14dadb2a0b6ac713d7f8accdd32dff4d8784028e5db709bc38905b392a8b2f7aea512d6828d1bde53f4e5de68fbaf55f432f',
+    leftmostBit:
+        '9362eab8a208f2f60f76dda05834271c2c8c7fc3911d25020b9155159e4122ed2d935cce7a86008569a50f7a6af3a6862ce235d840f9006e342052074b5074c2fa094fc34f0a368244aeb70faf67bd0797d25e9567adfc6b5f5f126dd2c4f45652f5d1bcf0b2444be5a894bd66a9688291ca4564063b5366c75ad74881ba63df'
+} ;
+const __pssKeySPKI = // 1024 bits id-RSASSA-PSS key (SHA256, MGF1 with SHA1, salt 20)
+    '3081b0301e06092a864886f70d01010a3011a00f300d0609608648016503040201050003818d0030818902818100b972ddc4593065580090822aa367462d239e6ab94d329fe0991152fef874c19ddb719bf947ff2b558a181d59984fce821c38d3d2f003464e121b0b22f114d9dc477a153d50eb0c685257e47c62fa6ac93595' +
+    'e3ee513021f9151a1d57110483f4177f5d96b63b23e7f7e5d968de2f2fc10f247d11e80720cd30855fa5cb8a9de70203010001' ;
+const __pssMgf1Signature =
+    '32c6c5008c40e893063f3921341d8bbf117d37e83a1dd955e39c24f06bfb505eb3d2b3dfc02f9f544e9653d913729c5170b1066c23b18169f9d805610bfcbcaf2b2698f829dfd9d0d3c1359ab4fc4e752e055304ff858c43aed9b20199819797bcbdf185dbb154ece914b7c2038e30ab4f63592fe2ed5f764dc73f3b75ac5ac3' ;
+const __pss1025SPKI = // 1025 bits RSA key: emLen is k - 1
+    '30819f300d06092a864886f70d010101050003818d00308189028181019f818162d7029f97534b2d4c86a722a92935acda477938585782d4f977d682c40d8ed302dc95b7337291fee75f6b480278d75333c7fd0e1c4598b5457bea0a8420ac7f715611a9cfdb9d6e0b6a1c7241dbc8e253ebc7acf4755797b15cfd026104df88' +
+    '6010132113ada8a6997f7a2a312f68040441d3dc3bc0356e8b0e055dad0203010001' ;
+const __pss1025Signature = // SHA256, salt 32
+    '00cba20d388900bd11acf1b017529b0baf6dc5da7a7462fd22f87c1ba45bb11180980c925ad2c77fa9c7e11e4244a1390d630eb1641fab7d93e6ffd29eb1edc1e0b5de4b44e2a4d4fbd8db719e39183082eba87ee37fdfb4822596ec1be08549b286cffeb215486aa04f092e0dc24c3697717fa9d5412bdc0bce600acd88f47e' +
+    '21' ;
+const __rsaSPKIPEM = '-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC1Lqy6x6vyzbWMIPkaf+xyZsLG\nqoAYlbvq+xTsfMhuGfidmRSf5iuzh7BUsI4e8r0yUXtI4oBGulqdrqDClO9djDek\n' +
+    '9t5FcjN2iH811pQZl5fQHoOdMTsQQt8x+ol7XAzJbSPbIFoumnLluOGQc7/GPUE1\nqnyS8BN3Y3/vSZ8rJwIDAQAB\n-----END PUBLIC KEY-----\n' ; // Node.js PEM of __rsaSPKI
+const __pssRestrictedSPKI = // 1024 bits id-RSASSA-PSS key: SHA256, MGF1 with SHA256, salt of at least 32 bytes
+    '3081d3304106092a864886f70d01010a3034a00f300d06096086480165030402010500a11c301a06092a864886f70d010108300d06096086480165030402010500a20302012003818d0030818902818100a87fcf658046e89f3ed087a47d6d5c7c8d7b1a6f8c145749875790841ae065f46ff9f38c15256f5292f43869dc0ad6' +
+    'bd05d8af9e498fbbe762c52e1717917a52557c16a5fceb5b54c5bf1b6adc15330a97a8332289a66a5f261624a4d4ba1da3b0e97fed7a97d0f04a16c8aa16648ada0c9bb3f2f2dd99c2a9a342336d6fdc5b0203010001' ;
+const __pssRestrictedSignatures:TSDictionary<string> = { // raw RSA operation on EMSA-PSS encodings: SHA256 and MGF1 with SHA256 (salt 32, 40, 20), SHA384 (salt 32), SHA256 with MGF1 SHA1 (salt 32)
+    salt32:
+        '23f03b8df103d0ba7eb76bb45c3b362c1eb3472c54f2cb6c754a1dcf3eb30e76bdab0a08b190821bf104d7b0216b3a33b6999c27fe8aa61dd9236a03b14929f2e503452f8496b5d56283f7c986ff75efbc69b195cc7550cbe72b8d2de76aa5b6cf8ef56b73d892c166ab2159c2a9975728ee9ecb929a728a0c6aad73a6571e26',
+    salt40:
+        '82b33ba2250ab2abf3248deb62d571927e50917ad6cae2a97827764b7ace629b10b29ed1bde5db42a96fa1a2e6929724b36b59e591ff976e13ed5b71dab1ce6b36174383bab79bd55e68ce3c636aebd3e91e9cd07108051938699f6d577840dd5fc41b52e182ae4c1269138e80102fdbbedf54498d1bb983cffeeb91be488272',
+    salt20:
+        '3afdb450749955d78336b8785ddf60e8547e48e3f46087f80e52853174fedd9104ecdf48dda1bbdc5ca6a6fed2ea5dbec0e5aa8bbf093108d63c352217d23d0e2126c4acbadbc874eeb9cad4afbd291095da83b268a996262ca62a14100e57554d2ea3dc21760a9997b93397c20ff00da920875352affe61a27ff4a649f1dc3b',
+    sha384:
+        '45f8ad4fdb513b644ea69589328251be0ba6891c7b1c0a7d4f6e682a16a5c2f176ab09ad6456e7fc378902b188cd23e62a90949fb67d06146f489f7d3ccabb9fcc7a6c0c63690cab9267f3786d4c378a365af6854d2a07218fcb96394798bd0efc08952ceab273eaee47294921c1852bdbf3151c0c19224a0957da4c5d35e992',
+    mgfSHA1:
+        '8743db8c398afed4f80971352e9a427af46ef97025ba2f5c8b63958c1e60a321e1dff7b5489eb44a82ad08dbce90319ca712976b7d8db683c430359966dddd638ade3c41f704da954a2a1413f2d1d738b8e9e85b8586eff3c9ee1fe4f1577d65cc8c2cb5fd975362d9193908340b2111940601dc4f2eac8503f00c7ef9be0776'
+} ;
+
+// $verifyECDSASignature() fixed vectors, made once with Node.js crypto over the UTF-8 bytes of __rsaData: a key by curve,
+// DER signatures for 3 methods by curve (the 9 methods), a raw (IEEE P1363) signature of the first method
+const __ecdsaVectors:TSDictionary<{ spki:string, der:TSDictionary<string>, raw:string }> = {
+    'P-256': {
+        spki:
+            '3059301306072a8648ce3d020106082a8648ce3d030107034200046035d3301b37e0f80600485c024bd6b0fa9da0df7017d42b6374ff0ee0984cfff3e0b21e094a35fca362e2928df57ed71a7dd68af8415a4cc5d3d0df7816b736',
+        der: {
+            SHA256:
+                '3046022100c827765364a286d9ad8fdf78f816c8071f9437981e035379ea8858e355e6551f0221008ac70e46d3734ff8b7e537b824261c861ec07b6686f874cac8f48c44afd06806',
+            SHA1:
+                '3045022100bd53b5ec89f1653d2d0b8d719dc4c448b25e56242ae8de45ac38768b406bbf4502201dd99f59fd51f6ea1ff47ab6b511b3dd960cc491e905110eeb9508c631f18bb8',
+            SHA3256:
+                '3045022100f01c96d6a8f40a73e7a5b69b49f44431fa8ec60797ee714b28a7017c795638d802202b57cc00f496dec90543ab5410b9aadf5889ff9e6f521b863d03450097f7b001'
+        },
+        raw:
+            'f334090ca31730f692a5352cebfc0a3948235c83d374e8674d2c2c3664f03a1dfe864a258fe7a4de862df8bcef26a2e345f5b25f1f06fc4a99fe943f049b38f2'
+    },
+    'P-384': {
+        spki:
+            '3076301006072a8648ce3d020106052b8104002203620004bd6bf6f27348a95c9f1654ea89466d2fb3d7d1b933d193856fe057075e82c559bd44b3701a365c1c87e8ba0296f9ce08e50139a7a4e90a8737553b3566909317dea085bbaf19454a8004e4d767fa19182826c0edc11295a18c054970e920fd0c',
+        der: {
+            SHA384:
+                '3065023100b28d689c4c5e223e23195d9282fce7cf8746b05d7f14cadea715d6074f3ced8cb8cb714a07850633082399eec25f3727023057ddd314efc02dd32fc5e578e691475824397dfd3e72117c520f1c8d91fa6c58b4a65f093184e37f108d689a60c5d8ee',
+            SHA224:
+                '3064023036c602a050ec4166d0f8aafe85cff894b8495b7f0fa80c518b89222c3a5398eb98fd2b1a899303d7d787571fe8026f8e02307f05f766ddac22638c275a51156e10dca48ad2182fbdb47b9db1ab02cad8b52681e83f3baf0241ccfe007f359210f43b',
+            SHA3384:
+                '3065023100a8e314588127c42b4e8fa07ad2836cb422ecdca9239d653ca73b1040a3fae491221bac334d2abf35804d269a95051651023047b04358f21dbb141e3b674555d931ac1565230b52d762cbea1fb266043e12c8ebb3b0ebe632aff0a725accc83a97d56'
+        },
+        raw:
+            '02baefd0702002d3878034482e068e7b2e1b1600dc5798ab2872014f5ce849f6f7b1de52be54afe0203f06b76859ebbd5eeb41abc0a60cd8e16c272e34a47754566bed4c3fc9cd873a0bf6fb560948fff6e6b406aa4771dc4d07a6067125eb76'
+    },
+    'P-521': {
+        spki:
+            '30819b301006072a8648ce3d020106052b8104002303818600040177fa92fca2af9f5aaacc417b19e9dd9d41183b4fe4f7046f5431cf00621323dedbac477ca883eab1ccd150cd67b9a2b0c805647236523c61f1b5fbbf3b5c59679f00ac63424c2598e5dc5f1bdcecfeb28ee5fd09e9bf4a7d5c1d5a3b0122815f88636ac015' +
+            'e732f638e2c935f7f6874899297e0d5e724aba6891409e74ae219d0adf75',
+        der: {
+            SHA512:
+                '3081880242008872908479399aeb71ea33ada2c6d980deb36755b38f3283ce2034b50d2d67065bf56b8716b669908cc574246138722057750b51a8811f8b444bcc7ad0d3a75bf702420122a38e0fe788cd86b36ac3ee2f80d34b03629603758b2644a4c3427f2c2f24976d169ae2fb690a55708668f8e20f7267783ce4013d50' +
+                'e55044dd883d4056cf9605',
+            SHA3224:
+                '308187024200d44718d284d6c2fa4b4868e27099a8c8da953be09f90b4bb3ab93b9f792eb20abc0cbd5f21399233a6cf20d548f35d02758a2301de992ae1e812fb78e343e2ca9302415ab6a563bb3e3a4cf1a0f124ffeddb4827ddd434c32f5f0136d65629608ba6a179a8f77be3134d38c1cbffd282919d6058eb7d14458746' +
+                '9dea15d068a318d2d770',
+            SHA3512:
+                '308187024200946c24d38701f379ad14518fe178c2eb7b4412730013ba01cd6ff4473fe28d9c85f171cac9c3207cda57f6639885bf7f2557c4318c1067755c88f97adeae143e4202410f29b23a8e71d89d188854fb383770505432b879a264938e7b9d69584bb8d57593d6042bf2a1a68547e377d92b09b73926d788d3c899c1' +
+                '2fd73d110cdaef167784'
+        },
+        raw:
+            '0145fa27aa8a1968a5b9d0c0efc5ef3f7de47054a8865822f3c318373fc5ef0cbb10b2a0605dfb165de08bdac163c239f77816136074a1ca8743ce2d5715f342af0d00eadf7498e18b85140bed919d8cce4dda499df3e195bc2a75e32ed50776541a999f390bff5c3fa1cbe38fca14309757615823251a20c94ea7ad312b1b33' +
+            '56fdf156'
+    }
+} ;
+const __ecdsaGenerators:Array<[string, string]> = [ // P-256 keys of the private keys 1 (Q = G) and n - 1 (Q = -G), SHA256 raw signatures
+    ['3059301306072a8648ce3d020106082a8648ce3d030107034200046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5',
+     'eb1d30409fadcf3fa5ba678bb487d04b2a3e40e88ac729c2c562c6a08b7a9ccd1d6c01f87b831c3d57e036c5a542dc8e47a49e44cbeb943aa98f7c4c63430668'],
+    ['3059301306072a8648ce3d020106082a8648ce3d030107034200046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a',
+     '4cfcafb016e305d0bdee67a101e96b398661839348eac4ba28187739c6bdbc1c45a68d33c0597fbf94f3ef1852ac5b9262a6bf782d6b7caafe6a00b20e2c26d5']
+] ;
+const __ecdsaRaw30Data = 'raw 30 65' ;
+const __ecdsaRaw30Signature = // P-256, SHA256, raw, starts with 30
+    '304fa74ba9c04a0f41ef287ba651da0da5eed551c2c8de89b8906a46956001dbd7b3ec47232e4089bd5744df6b8ca8acf7342066ca1a9000bd7e82a6b3beb78b' ;
+const __secp256k1SPKI =
+    '3056301006072a8648ce3d020106052b8104000a034200044b4fa6c98d24e25eaf6416b8a9b5d7573e8e999653405d633d6d63cf424db1a38eeed84895ad2a96d92bd28ae0ded04c47c2564da492e917051dbdab0ebb7df1' ;
+
+// a DER element of tag (hexadecimal) with the content hex, then an RSA SubjectPublicKeyInfo of n and e (hexadecimal DER INTEGER contents)
+function _der(tag:string, hex:string):string {
+    const n = hex.length / 2, len = n.toString(16) ;
+    if (n < 0x80) { return tag + len.padStart(2, '0') + hex ; }
+    return n < 0x100 ? `${tag}81${len}${hex}` : `${tag}82${len.padStart(4, '0')}${hex}` ;
+}
+function _spki(n:string, e:string, withNull:boolean, oid = '2a864886f70d010101'):string {
+    const algo = _der('30', _der('06', oid) + (withNull ? '0500' : '')) ;
+    return _der('30', algo + _der('03', '00' + _der('30', _der('02', n) + _der('02', e)))) ;
 }

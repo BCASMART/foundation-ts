@@ -2,6 +2,30 @@
 
 Prior to version 1.6, foundation-ts release notes where included in commit contents. For better assessement of what was changed, from now on, we will maintain this release notes file.
 
+## version 1.8.17
+
+The `.d.ts` files of foundation-ts now compile without `skipLibCheck` and this checked before publishing to avoid any further regression. Test coverage stays very high (99.39% of statements, 95.76% of branches, 99.07% of functions).
+
+#### Breaking changes
+
+- `TSFusionTemplate.variablesForType()` and `isVariableOfType()` are now private (they were not really public before though).
+
+#### What's new ?
+
+- New `$verifyRSASignature()`: synchronous RSA PKCS#1 v1.5 signature verification in pure TypeScript (SHA-1, SHA-2, SHA-3), `DigestInfo` with or without `NULL`.
+- New `$verifyRSAPSSSignature()`: synchronous RSASSA-PSS signature verification in pure TypeScript (MGF1, salt length recovered by default), the restrictions of an `id-RSASSA-PSS` key are enforced.
+- New `$verifyECDSASignature()`: synchronous ECDSA verification in pure TypeScript (P-256, P-384, P-521, DER or raw signatures, detected).
+- New `$verifySignature()` (scheme is deduced from the key and the signature, SHA-256 by default).
+- New `$verifyRSADigestSignature()`, `$verifyRSAPSSDigestSignature()` and `$verifyECDSADigestSignature()`: the same verifications for an already computed digest.
+- New `$verifyDigestSignature()` (scheme is deduced from the key and the signature, SHA-256 by default).
+- New `$der2pem()` and `$pem2der()`: PEM (RFC 7468) encoding and lax decoding of DER data.
+
+#### What's updated ?
+
+- New `npm run verify-types` script (`tsconfig.types.json`): it compiles the generated `.d.ts` files without `skipLibCheck`, and is run by `npm run pack` and `npm run publish`.
+- `TSFusionTemplate`: `_treeRoot` is now internal, `_variables` and `_contextsVariables` are now private.
+- `$encrypt()`, `$decrypt()`, `$sealedEncrypt()`, `$sealedDecrypt()`: without Node.js `crypto`, the error tells how to give `createCipheriv()` / `createDecipheriv()` with `$setCryptoProvider()`.
+
 ## version 1.8.16
 
 The import cycles in foundation-ts are reduced from [23, 2, 2] modules to three small cycles of [4, 3, 2] modules (issue #14). Test coverage stays very high (99.39% of statements, 95.67% of branches, 99.08% of functions). This version is also the first one to be fully compatible with Quick-JS (issue #22).

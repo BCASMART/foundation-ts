@@ -83,12 +83,12 @@ export abstract class TSFusionTemplate {
     protected _capacity:uint = 0 as uint ;
 
     
-    protected _treeRoot:TSFusionTreeNode ;
+    /** @internal */ protected _treeRoot:TSFusionTreeNode ;
     protected _procedures:TSDictionary<TSFusionProcedure> = {} ;
     protected _globalFunctions:Nullable<TSDictionary<Function>> ;
     protected _addStandardGlobalFunctions:boolean ;
-    protected _variables = new Map<string, Set<TSFusionContextType>>() ;
-    protected _contextsVariables = new Map<TSFusionContextType, Set<string>>() ;
+    private   _variables = new Map<string, Set<TSFusionContextType>>() ;
+    private   _contextsVariables = new Map<TSFusionContextType, Set<string>>() ;
     
     public static readonly DefaultStartingMark = '{{' ;
     public static readonly DefaultSeparator    = ':' ;
@@ -171,33 +171,34 @@ export abstract class TSFusionTemplate {
         }
     }
 
-    public variablesForType(type:TSFusionContextType):string[] { 
+    public get variables():string[] { return Array.from(this._variables.keys()) ; }
+    public get userVariables():string[] { return this._variablesForType(TSFusionContextType.User) ; }
+    public get globalVariables():string[] { return this._variablesForType(TSFusionContextType.Global) ; }
+    public get systemVariables():string[] { return this._variablesForType(TSFusionContextType.System) ; }
+    public get localVariables():string[] { return this._variablesForType(TSFusionContextType.Local) ; }
+    public get rootVariables():string[] { return this._variablesForType(TSFusionContextType.Root) ; }
+    public get procedures():string[] { return this._variablesForType(TSFusionContextType.Procedure) ; }
+
+    public isVariable(s:string):boolean { return $ok(this._variables.get(s)) ; }
+    public isUserVariable(s:string):boolean { return this._isVariableOfType(s, TSFusionContextType.User) ; }
+    public isGlobalVariable(s:string):boolean { return this._isVariableOfType(s,TSFusionContextType.Global) ; }
+    public isSystemVariable(s:string):boolean { return this._isVariableOfType(s,TSFusionContextType.System) ; }
+    public isLocalVariable(s:string):boolean { return this._isVariableOfType(s,TSFusionContextType.Local) ; }
+    public isRootVariable(s:string):boolean { return this._isVariableOfType(s,TSFusionContextType.Root) ; }
+    public isProcedure(s:string):boolean { return this._isVariableOfType(s,TSFusionContextType.Procedure) ; }
+    
+    // =========== private methods  ==============
+    private _variablesForType(type:TSFusionContextType):string[] { 
         const a = this._contextsVariables.get(type) ; 
         return $ok(a) && a!.size > 0 ? Array.from(a!) : [] ; 
     }
 
-    public isVariableOfType(s:string, type:TSFusionContextType) {
+    private _isVariableOfType(s:string, type:TSFusionContextType) {
         if (!this.isVariable(s)) { return false }
         const a = this._contextsVariables.get(type) ; 
         return $ok(a) && a!.has(s) ; 
     }
 
-    public get variables():string[] { return Array.from(this._variables.keys()) ; }
-    public get userVariables():string[] { return this.variablesForType(TSFusionContextType.User) ; }
-    public get globalVariables():string[] { return this.variablesForType(TSFusionContextType.Global) ; }
-    public get systemVariables():string[] { return this.variablesForType(TSFusionContextType.System) ; }
-    public get localVariables():string[] { return this.variablesForType(TSFusionContextType.Local) ; }
-    public get rootVariables():string[] { return this.variablesForType(TSFusionContextType.Root) ; }
-    public get procedures():string[] { return this.variablesForType(TSFusionContextType.Procedure) ; }
-
-    public isVariable(s:string):boolean { return $ok(this._variables.get(s)) ; }
-    public isUserVariable(s:string):boolean { return this.isVariableOfType(s, TSFusionContextType.User) ; }
-    public isGlobalVariable(s:string):boolean { return this.isVariableOfType(s,TSFusionContextType.Global) ; }
-    public isSystemVariable(s:string):boolean { return this.isVariableOfType(s,TSFusionContextType.System) ; }
-    public isLocalVariable(s:string):boolean { return this.isVariableOfType(s,TSFusionContextType.Local) ; }
-    public isRootVariable(s:string):boolean { return this.isVariableOfType(s,TSFusionContextType.Root) ; }
-    public isProcedure(s:string):boolean { return this.isVariableOfType(s,TSFusionContextType.Procedure) ; }
-    
 }
 
 export class TSStringTemplate extends TSFusionTemplate {
